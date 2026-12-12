@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:   # the release workflow runs every gate before publishing
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: build + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo test --all-features
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      # Permutations without rayon must still build and pass.
+      - run: cargo test --no-default-features --features std
+      # The no_std core (TFCE, store) passes its tests without `std`; the
+      # std-only integration files are gated out.
+      - run: cargo test --no-default-features
+
+  msrv:
+    name: MSRV 1.85
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --all-features --locked
+
+  wasm:
+    name: wasm32 build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # Default features pull in rayon, which needs threads the target does
+      # not have; the no_std core is what must build here.
+      - run: cargo build --no-default-features --target wasm32-unknown-unknown
+
+  python:
+    name: neurostats wheel (build + pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: python
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # maturin develop refuses to run outside a virtualenv; VIRTUAL_ENV is what it checks.
+      - run: python -m venv .venv && echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV" && echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+        working-directory: python
+      - run: pip install "maturin>=1.15,<2" pytest numpy scipy nilearn plotly
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: python
+      - run: maturin develop --release
+        working-directory: python
+      # The nilearn oracles skip when nilearn does not import; here that must
+      # be an error, not a silent skip.
+      - run: python -c "import nilearn.maskers, nilearn.mass_univariate, scipy.ndimage"
+      - run: pytest -q
+        working-directory: python

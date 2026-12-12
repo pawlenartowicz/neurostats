@@ -1,0 +1,43 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "neurostats"
+version = "0.3.0"
+description = "Neuroimaging statistics for Python on a Rust core: TFCE and permutation inference."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Paweł Lenartowicz" }]
+keywords = ["statistics", "neuroimaging", "tfce", "permutation", "rust"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+test = ["pytest", "scipy", "nilearn", "plotly"]
+# Floor: the plotly release the tests ran on.
+plot = ["plotly>=7.2"]
+
+[project.urls]
+Repository = "https://github.com/pawlenartowicz/neurostats"
+
+[tool.maturin]
+module-name = "neurostats._neurostats"
+features = ["pyo3/extension-module"]
+exclude = [
+    { path = "venv/**/*", format = "sdist" },
+    { path = "target/**/*", format = "sdist" },
+    { path = "dist/**/*", format = "sdist" },
+    { path = ".pytest_cache/**/*", format = "sdist" },
+    { path = "**/__pycache__/**/*", format = "sdist" },
+    { path = "**/*.so", format = "sdist" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

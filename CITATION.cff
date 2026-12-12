@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "neurostats — neuroimaging statistics in Rust"
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+authors:
+  - family-names: Lenartowicz
+    given-names: Paweł
+repository-code: "https://github.com/pawlenartowicz/neurostats"
+url: "https://github.com/pawlenartowicz/neurostats"
+abstract: "no_std, WASM-ready neuroimaging statistics: TFCE and TFCE permutation inference for linear models."
+keywords:
+  - statistics
+  - neuroimaging
+  - permutation testing
+  - TFCE
+  - Rust
+  - WebAssembly
+license: GPL-3.0-or-later
+version: 0.3.0

@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Backtraces emitted on panic
+rustc-ice-*.txt
+
+# OS / editor cruft
+.DS_Store
+*.swp
+
+# Python binding (python/)
+venv/
+*.so
+__pycache__/
+.pytest_cache/
+/python/dist/
