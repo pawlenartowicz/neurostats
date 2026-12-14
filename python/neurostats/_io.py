@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 
+import numpy as np
+
 from . import _arrays
 from ._tfce import Domain
 
@@ -44,6 +46,30 @@ def _mask_image(host, name: str):
     return host if _is_image(host) else None
 
 
+# Images masked per call when masking in batches is safe: nilearn builds the
+# whole 4-D image of a call before masking, so a batch bounds that peak.
+_BATCH = 20
+
+# Masker settings that act across images (signal cleaning over the image
+# axis): with any of them on, a batch would change the result.
+_ACROSS_IMAGES = (
+    "standardize", "detrend", "low_pass", "high_pass", "high_variance_confounds", "clean_args", "runs",
+)
+
+
+def _transform(masker, data):
+    """``masker.transform(data)``, in batches of ``_BATCH`` images when
+    ``data`` is a longer list or tuple and the masker reports (``get_params``)
+    none of ``_ACROSS_IMAGES`` set. The rows are then the same as one call's."""
+    get_params = getattr(masker, "get_params", None)
+    if not (isinstance(data, (list, tuple)) and len(data) > _BATCH and get_params is not None):
+        return masker.transform(data)
+    params = get_params(deep=False)
+    if any(params.get(k) is not None and params.get(k) is not False for k in _ACROSS_IMAGES):
+        return masker.transform(data)
+    return np.concatenate([masker.transform(data[i : i + _BATCH]) for i in range(0, len(data), _BATCH)])
+
+
 def masked(data, space=None, conn: int | None = None):
     """``(y, domain, origin)`` of the ``data``, ``space`` and ``conn``
     arguments of ``BrainData``.
@@ -52,7 +78,8 @@ def masked(data, space=None, conn: int | None = None):
 
     - a ``Domain`` and an ``(n, V)`` array: used as they are; ``origin`` is
       ``None``;
-    - a fitted masker and images: ``masker.transform(images)``;
+    - a fitted masker and images: ``masker.transform(images)``, in batches
+      when that gives the same rows (see :func:`_transform`);
     - a fitted masker and an ``(n, V)`` array: the array as it is;
     - a mask image and images: masked with a nilearn ``NiftiMasker`` built on
       that mask (the only case that imports nilearn);
@@ -103,14 +130,14 @@ def masked(data, space=None, conn: int | None = None):
     domain = Domain.from_mask(_arrays.image_mask(mask_img), 6 if conn is None else conn)
     if images:
         if _is_masker(space):
-            data = space.transform(data)
+            data = _transform(space, data)
         else:
             import copy
 
             from nilearn.maskers import NiftiMasker
 
             # nilearn zeroes the non-finite voxels of the mask it is given in place.
-            data = NiftiMasker(mask_img=copy.deepcopy(space)).fit().transform(data)
+            data = _transform(NiftiMasker(mask_img=copy.deepcopy(space)).fit(), data)
     return _arrays.source(data, domain.n_nodes), domain, space
 
 

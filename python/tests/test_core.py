@@ -11,6 +11,21 @@ def allclose_map(got, want):
     np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12 * scale)
 
 
+def band_sum(dom, stat, ths, ws, e):
+    # Reference band sum: label each band's voxels above h (stat > h) with scipy
+    # (6-connectivity) and add size^e * weight per band.
+    ndimage = pytest.importorskip("scipy.ndimage")
+    vol = np.full(dom.shape, -np.inf)
+    vol[dom.mask] = stat
+    out = np.zeros(dom.shape)
+    for h, w in zip(ths, ws):
+        lab, _ = ndimage.label(vol > h)
+        size = np.bincount(lab.ravel()).astype(float)
+        size[0] = 0.0
+        out += size[lab] ** e * w
+    return out[dom.mask]
+
+
 def test_conn_defaults_to_6():
     mask = np.ones((2, 2, 2), dtype=bool)
     assert ns.Domain.from_volume((2, 2, 2)).n_edges == ns.Domain.from_volume((2, 2, 2), conn=6).n_edges
@@ -33,7 +48,7 @@ def test_conn_and_mask_layout_reach_the_crate():
 @pytest.mark.parametrize("weighting", ["smith_nichols", "mne"])
 def test_tails_on_the_grid_of_grid_and_weights(weighting):
     # `tfce` runs these weightings in the crate. Here the same sum is rebuilt
-    # from the numpy grid of `grid_and_weights` and the explicit band operator.
+    # from the numpy grid of `grid_and_weights` and a scipy band sum.
     # The two-sided grid comes from max(|stat|) and both passes share it.
     dom = ns.Domain.from_mask(np.random.default_rng(7).random((6, 6, 5)) < 0.8)
     stat = np.random.default_rng(0).standard_normal(dom.n_nodes)
@@ -41,7 +56,7 @@ def test_tails_on_the_grid_of_grid_and_weights(weighting):
 
     def bands(vec, stat_max):
         ths, w = ns.grid_and_weights(stat_max, params)
-        return core.tfce_bands(dom._core, vec, ths, w, 0.5, True)
+        return band_sum(dom, vec, ths, w, 0.5)
 
     pos = bands(stat, stat.max())
     neg = bands(-stat, (-stat).max())
@@ -230,27 +245,6 @@ def test_compiled_ols_refuses_what_the_python_layer_never_passes():
         core.ols(dom, y, None, tested[None, :], np.asfortranarray(conf), *args)
 
 
-# Values that sit exactly on the thresholds: only here does `strict` change the
-# map. Same hand map as `g6_strict_flag_changes_membership_on_ties` in
-# tests/tfce_oracle.rs.
-_TIES_STAT = np.array([1.0, 2.0, 3.0])
-_TIES_STRICT = [0.0, 2.0, 3.0]  # band 1: {2, 3}; band 2: {3}
-_TIES_LOOSE = [3.0, 5.0, 5.0]  # band 1: {1, 2, 3}; band 2: {2, 3}
-
-
-def _ties_bands(strict, e=1.0):
-    dom = ns.Domain.from_volume((3, 1, 1))
-    ths, ws = np.array([1.0, 2.0]), np.array([1.0, 1.0])
-    return core.tfce_bands(dom._core, _TIES_STAT, ths, ws, e, strict)
-
-
-def test_tfce_bands_strict_flag_on_ties():
-    strict, loose = _ties_bands(True), _ties_bands(False)
-    allclose_map(strict, _TIES_STRICT)
-    allclose_map(loose, _TIES_LOOSE)
-    assert not np.allclose(strict, loose)
-
-
 def test_fsl_and_palm_presets_reach_their_rules():
     # The numbers are checked against FSL and PALM in the Rust crate; here the
     # binding must reach each rule. PALM is the nilearn map times max / 100;
@@ -266,11 +260,5 @@ def test_fsl_and_palm_presets_reach_their_rules():
         ths.append(float(cur))
         cur = np.float32(cur + dt)
     ths = np.array(ths)
-    want = core.tfce_bands(dom._core, stat, ths, ths**2, 0.5, True)
+    want = band_sum(dom, stat, ths, ths**2, 0.5)
     allclose_map(ns.tfce(stat, dom, params="fsl", tail="positive"), want)
-
-
-def test_tfce_bands_uses_e():
-    # Both bands have 2 or 1 members at e = 1; at e = 0.5 a size-2 band gives sqrt(2).
-    assert not np.allclose(_ties_bands(True, 1.0), _ties_bands(True, 0.5))
-    allclose_map(_ties_bands(True, 0.5), [0.0, 2 ** 0.5, 2 ** 0.5 + 1.0])

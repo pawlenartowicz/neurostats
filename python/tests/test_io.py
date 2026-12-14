@@ -97,6 +97,25 @@ def test_node_order_is_the_column_order_of_niftimasker_transform(scene, tmp_path
         np.testing.assert_array_equal(bd.domain.mask, s.mask)
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "calls"),
+    [({}, 3), ({"standardize": "zscore_sample"}, 1), ({"runs": np.repeat([0, 1], [6, N - 6])}, 1)],
+)
+def test_images_are_masked_in_batches_only_without_cleaning(scene, monkeypatch, kwargs, calls):
+    # Batches of 5 over 12 images: 3 transform calls with the same rows as one
+    # call. A masker that cleans across the images keeps the one call.
+    from neurostats import _io
+
+    monkeypatch.setattr(_io, "_BATCH", 5)
+    masker = NiftiMasker(mask_img=scene.mask_img, **kwargs).fit()
+    want = masker.transform(scene.imgs)
+    seen = []
+    transform = masker.transform
+    monkeypatch.setattr(masker, "transform", lambda d: seen.append(len(d)) or transform(d))
+    np.testing.assert_array_equal(ns.BrainData(scene.imgs, masker).y, want)
+    assert len(seen) == calls and sum(seen) == N
+
+
 def test_conn_builds_the_domain_and_none_is_6(scene):
     s = scene
     for space in (s.masker, s.mask_img):

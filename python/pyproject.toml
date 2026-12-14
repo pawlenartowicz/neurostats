@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "neurostats"
-version = "0.3.0"
+version = "0.3.1"
 description = "Neuroimaging statistics for Python on a Rust core: TFCE and permutation inference."
 readme = "README.md"
 requires-python = ">=3.11"

@@ -1,5 +1,5 @@
 //! `neurostats._neurostats` — the compiled half of the `neurostats` wheel:
-//! `Domain`, `Layout`, `tfce`, `tfce_bands`, `extent`, `ols`, `gls`, `bca`,
+//! `Domain`, `Layout`, `tfce`, `extent`, `ols`, `gls`, `bca`,
 //! `signed_t_z`
 //! and the p-value rules (`p_fwe_t`, `p_fwe_tfce`, `q_fdr_bh`,
 //! `min_p_value`, `null_z`, `p_adjust_bh`) over the `neurostats` crate.
@@ -214,29 +214,6 @@ fn extent<'py>(
     let out = domain
         .inner
         .extent(seed.as_slice()?, weak.as_slice()?)
-        .map_err(err)?;
-    Ok(PyArray1::from_vec(py, out))
-}
-
-/// `neurostats::tfce_bands` over numpy arrays; GIL released for the sweep.
-#[pyfunction]
-fn tfce_bands<'py>(
-    py: Python<'py>,
-    domain: &PyDomain,
-    stat: PyReadonlyArray1<'py, f64>,
-    thresholds: PyReadonlyArray1<'py, f64>,
-    weights: PyReadonlyArray1<'py, f64>,
-    e: f64,
-    strict: bool,
-) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let (s, t, w) = (
-        stat.as_slice()?,
-        thresholds.as_slice()?,
-        weights.as_slice()?,
-    );
-    let dom = &domain.inner;
-    let out = py
-        .detach(|| neurostats::tfce_bands(dom, s, t, w, e, strict))
         .map_err(err)?;
     Ok(PyArray1::from_vec(py, out))
 }
@@ -879,7 +856,6 @@ fn _neurostats(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(null_z, m)?)?;
     m.add_function(wrap_pyfunction!(p_adjust_bh, m)?)?;
     m.add_function(wrap_pyfunction!(tfce, m)?)?;
-    m.add_function(wrap_pyfunction!(tfce_bands, m)?)?;
     m.add_function(wrap_pyfunction!(ols, m)?)?;
     m.add_function(wrap_pyfunction!(gls, m)?)?;
     m.add_function(wrap_pyfunction!(p_fwe_t, m)?)?;

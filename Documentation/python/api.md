@@ -174,7 +174,7 @@ Errors (`ValueError`): images with no `space`, or with a `Domain`; a masker that
 
 `mean` and the other values derived from `y` are computed once and kept. Changing `y` in place after construction makes them wrong; this is not checked.
 
-`masker.transform` returns the whole `(n, V)` array in memory, and the engine's float64 copy comes on top of it. A float32 or float64 memory map of an array masked earlier avoids the first of the two.
+`masker.transform` returns the whole `(n, V)` array in memory, and the engine's float64 copy comes on top of it. A float32 or float64 memory map of an array masked earlier avoids the first of the two. nilearn builds the full 4-D image of a `transform` call before masking it, so a list or tuple of more than 20 images is masked 20 at a time and the rows are stacked: the peak is that of 20 full images, not of all of them. A masker with any of `standardize`, `detrend`, `low_pass`, `high_pass`, `high_variance_confounds`, `clean_args` or `runs` set cleans signals across the images, so it gets one `transform` call over all of them; so does any masker without `get_params`.
 
 ### Arguments every method shares
 

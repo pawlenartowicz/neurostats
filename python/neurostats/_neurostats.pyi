@@ -23,14 +23,6 @@ def tfce(
     weighting: str,
     tail: str,
 ) -> NDArray[np.float64]: ...
-def tfce_bands(
-    domain: Domain,
-    stat: NDArray[np.float64],
-    thresholds: NDArray[np.float64],
-    weights: NDArray[np.float64],
-    e: float,
-    strict: bool,
-) -> NDArray[np.float64]: ...
 
 F64 = NDArray[np.float64]
 U32 = NDArray[np.uint32]
