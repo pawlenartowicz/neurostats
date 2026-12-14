@@ -9,7 +9,6 @@ description = "Neuroimaging statistics for Python on a Rust core: TFCE and permu
 readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
-license-files = ["LICENSE"]
 authors = [{ name = "Paweł Lenartowicz" }]
 keywords = ["statistics", "neuroimaging", "tfce", "permutation", "rust"]
 classifiers = [
