@@ -1,8 +1,9 @@
 name: Release neurostats
 
-# Publishes neurostats. A vX.Y.Z tag publishes the crate to crates.io (job
-# `publish`); a vX.Y.Z-py tag publishes the wheels and the sdist to PyPI (jobs
-# `wheels`, `sdist`, `pypi`). Both registries use Trusted Publishing (OIDC),
+# Publishes neurostats. One vX.Y.Z tag publishes the crate to crates.io (job
+# `publish`) and the wheels and the sdist to PyPI (jobs `wheels`, `sdist`,
+# `pypi`); the wheels and the sdist carry the browser pages, built first
+# into neurostats/_pages/. Both registries use Trusted Publishing (OIDC),
 # so no API token is stored in the repo. A registry version cannot be
 # replaced: when one upload fails, re-run that job alone, not the whole
 # workflow.
@@ -13,16 +14,15 @@ name: Release neurostats
 #     2. on crates.io configure the trusted publisher for `neurostats`
 #        (owner: pawlenartowicz, repo: neurostats, workflow: release-neurostats.yml).
 #   PyPI
-#     1. build the wheels and the sdist from python/ and upload the first
+#     1. build the wheels and the sdist from the repo root and upload the first
 #        version manually with an API token,
 #     2. on PyPI configure the trusted publisher for `neurostats`
 #        (same owner, repo and workflow).
-# After that, pushing vX.Y.Z or vX.Y.Z-py runs this and publishes automatically.
+# After that, pushing vX.Y.Z runs this and publishes automatically.
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
-      - 'v[0-9]+.[0-9]+.[0-9]+-py'
 
 jobs:
   ci:
@@ -30,11 +30,13 @@ jobs:
 
   publish:
     needs: ci
-    if: ${{ !endsWith(github.ref_name, '-py') }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write   # mint the short-lived OIDC token for crates.io
       contents: read
+    defaults:
+      run:
+        working-directory: neurostats-rs
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -50,7 +52,6 @@ jobs:
 
   wheels:
     needs: ci
-    if: endsWith(github.ref_name, '-py')
     name: wheels (${{ matrix.os }}, ${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -69,43 +70,50 @@ jobs:
             target: x64
     steps:
       - uses: actions/checkout@v4
+      # The browser pages, which the wheel and the sdist carry.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: cd viewer && npm ci && npm run build
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # abi3-py311 (python/Cargo.toml): one wheel per platform serves
+      # abi3-py311 (neurostats-py/Cargo.toml): one wheel per platform serves
       # every CPython >= 3.11. `manylinux` is ignored outside Linux.
       - uses: PyO3/maturin-action@v1
         with:
-          working-directory: python
           target: ${{ matrix.target }}
           args: --release --out dist
           manylinux: auto
       - uses: actions/upload-artifact@v6
         with:
           name: dist-${{ matrix.os }}-${{ matrix.target }}
-          path: python/dist
+          path: dist
 
   sdist:
     needs: ci
-    if: endsWith(github.ref_name, '-py')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       # `pypi` needs this job, so a mismatch blocks the upload.
       - name: Tag matches the wheel version
         run: |
-          v="${GITHUB_REF_NAME#v}"; v="${v%-py}"
-          grep -qx "version = \"$v\"" python/pyproject.toml
-          grep -qx "version = \"$v\"" python/Cargo.toml
+          v="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$v\"" pyproject.toml
+          grep -qx "version = \"$v\"" neurostats-py/Cargo.toml
+      # The browser pages, which the wheel and the sdist carry.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: cd viewer && npm ci && npm run build
       - uses: PyO3/maturin-action@v1
         with:
-          working-directory: python
           command: sdist
           args: --out dist
       - uses: actions/upload-artifact@v6
         with:
           name: dist-sdist
-          path: python/dist
+          path: dist
 
   pypi:
     needs: [wheels, sdist]

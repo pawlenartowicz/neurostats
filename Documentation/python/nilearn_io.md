@@ -1,6 +1,6 @@
 # neurostats and nilearn
 
-nilearn prepares the data and displays the result; `neurostats` does the inference in between. `BrainData` takes nilearn's maskers and images as they are, and `Result.to_nilearn` gives the maps back as images. nilearn is not a dependency of `neurostats`: its objects are recognised by their attributes, and `import neurostats` never imports it.
+nilearn prepares the data and displays the result; `neurostats` does the inference in between. `Volume` takes nilearn's maskers and images as they are, and `Results.to_nilearn` gives the maps back as images. nilearn is not a dependency of `neurostats`: its objects are recognised by their attributes, and `import neurostats` never imports it.
 
 ## Three ways to call
 
@@ -10,50 +10,51 @@ import neurostats as ns
 from nilearn.maskers import NiftiMasker
 
 masker = NiftiMasker(mask_img="mask.nii.gz").fit()
+beh = ns.Behavior(age, confounds=conf)
 
 # 1. nilearn objects straight in
-bd = ns.BrainData(subject_files, masker)
-res = bd.ols(age, confounds=conf)
+vol = ns.Volume(subject_files, masker)
+res = vol.glm(beh).tfce()
 out = res.to_nilearn()                        # a dict of images
 out["logp_max_tfce"].to_filename("age_logp_fwe_tfce.nii.gz")
 
 # 2. mask once, run several methods
-res_age = bd.ols(age, confounds=conf)
-res_one = bd.one_sample()
+res_age = vol.glm(beh).tfce()
+res_one = vol.one_sample().tfce()
 
 # 3. plain arrays
 y = masker.transform(subject_files)           # (n_subjects, n_voxels)
 dom = ns.Domain.from_mask(np.asarray(masker.mask_img_.dataobj) != 0, conn=6)
-res = ns.BrainData(y, dom).ols(age, confounds=conf)
+res = ns.Volume(y, dom).glm(beh).tfce()
 out = res.to_nilearn(target=masker)
 ```
 
 With the same seed the three forms give the same result, bit for bit.
 
-## Objects in: `BrainData`
+## Objects in: `Volume`
 
-`BrainData(data, space=None, *, conn=None)` masks the data once. The [API guide](api.md) has the full table; in short:
+`Volume(data, space, *, conn=None, ids=None)` masks the data once. The [API guide](api.md) has the full table; in short:
 
-- `space` is a fitted masker, a mask image (a nibabel image) or a `Domain`.
+- `space` is a fitted masker, a mask image (a nibabel image) or a `Domain` built from a mask or a volume.
 - `data` is whatever the masker's `transform` takes (a list of 3-D images, one 4-D image, file names), or an `(n, V)` array that is already masked.
 - With a fitted masker the images go through `masker.transform`, so the masker's own settings (smoothing, standardising, resampling) apply as they do in nilearn.
 - With a mask image and images, the images are masked by a `NiftiMasker` built on that mask with nilearn's defaults. This is the one step that imports nilearn.
 - The `Domain` is built from the mask (`masker.mask_img_`, or the mask image) with `conn=6` unless `conn` says 18 or 26. A voxel is in the mask when its value is non-zero and finite, as in `NiftiMasker`.
 - Column `j` of the masked array is node `j` of the `Domain`: C-order over the mask, which is the column order of `NiftiMasker.transform`.
 
-`BrainData.y`, `.domain` and `.origin` hold the array, the `Domain` and the masker or mask image that was given. Every result of a method keeps the origin.
+`Volume.y`, `.domain` and `.origin` hold the array, the `Domain` and the masker or mask image that was given. Every `Results` of a `Fit` keeps the origin.
 
 `masker.transform` returns the whole `(n, V)` array in memory, and the engine's float64 copy of the rows it uses comes on top. When that is too much, mask once, save the array with `np.save`, and pass `np.load(path, mmap_mode="r")` as `data` with the same masker: a float32 or float64 memory map is read in place.
 
-## Images out: `Result.to_nilearn`
+## Images out: `Results.to_nilearn`
 
-`result.to_nilearn()` returns a dict of images with the keys of nilearn's `non_parametric_inference`: `"t"`, `"logp_max_t"` (`-log10(p_fwe)`), `"logq_fdr"` (`-log10(q_fdr)`) and, when TFCE ran, `"tfce"` and `"logp_max_tfce"` (`-log10(p_fwe_tfce)`). Every image is 0 outside the mask. The p-maps are exported as `-log10(p)`, the form of nilearn's `logp_max_tfce`, so that 0 outside the mask reads as `p = 1`.
+`res.to_nilearn()` returns a dict of images with the keys of nilearn's `non_parametric_inference`: `"t"`, `"logp_max_t"` (`-log10(res.fwe.p_fwe)`), `"logq_fdr"` (`-log10(res.fdr.q)`) and, when TFCE ran, `"tfce"` and `"logp_max_tfce"` (`-log10(res.tfce.p_fwe)`). A map that was not computed is left out: after `fit.fdr()` there is no `"logp_max_t"`. Every image is 0 outside the mask. The p-maps are exported as `-log10(p)`, the form of nilearn's `logp_max_tfce`, so that 0 outside the mask reads as `p = 1`.
 
-- The maps go back through `result.origin`: `masker.inverse_transform` for a masker; for a mask image, an image of the same class on the mask's affine and a copy of its header, with the data type set to float64.
-- `result.to_nilearn(target=masker_or_mask_image)` exports through `target` instead. It is needed when the result has no origin: when `space` was a `Domain`, and for a result read with `Result.load`, which does not store the origin.
-- A `mean_test` result has no map and raises `ValueError`, and so does the `bca_local` result inside a `BcaResult`, whose maps hold one value per sphere centre.
+- The maps go back through `res.origin`: `masker.inverse_transform` for a masker; for a mask image, an image of the same class on the mask's affine and a copy of its header, with the data type set to float64.
+- `res.to_nilearn(target=masker_or_mask_image)` exports through `target` instead. It is needed when the result has no origin: when `space` was a `Domain`, and for a result read with `Results.load`, which does not store the origin.
+- A `mean_test` result has no map and raises `ValueError`, and so does `BcaResult.local.centre_results`, whose maps hold one value per sphere centre.
 
-`BcaResult.to_nilearn(target=None)` returns BCA's voxel maps: `"local_z"`, `"shared_z"`, `"local_logp_max_tfce"` (`-log10` of `local_p_fwe`, the TFCE p_FWE of each voxel's searchlight centre) and `"local_extent"` (0, 1 or 2). `target` works as above.
+`BcaResult.to_nilearn(target=None)` returns BCA's voxel maps: `"local_z"`, `"shared_z"`, `"local_logp_max_tfce"` (`-log10` of `local.p_fwe`, the TFCE p_FWE of each voxel's searchlight centre) and `"local_extent"` (0, 1 or 2). `target` works as above.
 
 The images are ordinary nibabel images: save them with `to_filename`, or hand them to nilearn's plotting functions.
 
@@ -84,28 +85,28 @@ Connectivity: `conn=6`, `18` and `26` are scipy's
 `generate_binary_structure(3, 1)`, `(3, 2)` and `(3, 3)`. nilearn's `permuted_ols` uses
 the first, which is the default `conn=6`.
 
-## `BrainData.ols` and `permuted_ols`
+## `Volume.glm` and `permuted_ols`
 
-`bd.ols(x, confounds=c, params="nilearn")` fits the model of nilearn's `permuted_ols(x, y, c, model_intercept=True, masker=masker, tfce=True)` and uses the same t statistic. The permutation scheme differs: nilearn 0.14.1 `permuted_ols` shuffles the rows of the tested regressor and the confounds together, while `bd.ols` shuffles the part of `x` outside the confounds and projects it off them again. Without confounds both give the same t for the same shuffle, so for a tested regressor the p-values are compared with nilearn only without confounds. `bd.one_sample(confounds=c)` is `permuted_ols` with a column of ones as the tested variable: the signs are flipped.
+`vol.glm(ns.Behavior(x, confounds=c)).tfce(params="nilearn")` fits the model of nilearn's `permuted_ols(x, y, c, model_intercept=True, masker=masker, tfce=True)` and uses the same t statistic. The permutation scheme differs: nilearn 0.14.1 `permuted_ols` shuffles the rows of the tested regressor and the confounds together, while `glm` shuffles the part of `x` outside the confounds and projects it off them again. Without confounds both give the same t for the same shuffle, so for a tested regressor the p-values are compared with nilearn only without confounds. `vol.one_sample(ns.Behavior(confounds=c))` is `permuted_ols` with a column of ones as the tested variable: the signs are flipped.
 
 | nilearn `permuted_ols` | `neurostats` |
 |---|---|
-| `tested_vars`, one column | `bd.ols(y)`, a 1-D array |
-| `tested_vars`, `k` columns | `bd.ols(Y)`, a list of `k` `Result`s; the other columns are not confounds of a column, as in nilearn |
-| a constant `tested_vars` column | `bd.one_sample()` |
+| `tested_vars`, one column | `vol.glm(ns.Behavior(y))`, a 1-D score |
+| `tested_vars`, `k` columns | `vol.glm(ns.Behavior(Y))`, a list of `k` `Results` after inference; the other columns are not confounds of a column, as in nilearn |
+| a constant `tested_vars` column | `vol.one_sample()` |
 | `non_parametric_inference(design_matrix, second_level_contrast)` | the recipe below |
-| `confounding_vars` | `confounds` |
+| `confounding_vars` | `confounds` of the `Behavior` |
 | `model_intercept=True` | always: with a tested regressor the intercept is in the model |
-| `two_sided_test=True` | `tail="two_sided"` |
+| `two_sided_test=True` | `tail="two_sided"` in `.tfce()` or `.fwe()` |
 | `two_sided_test=False` | `tail="positive"` |
 | the negated regressor with `two_sided_test=False` | `tail="negative"` |
-| `masker` | the same masker as `space`; `conn` is 6 unless given |
-| `n_perm=B - 1` | `n_perm=B`: the unpermuted data count as one draw |
-| `random_state` | `seed`; the draws themselves are not nilearn's |
-| output `t` | `Result.t`, as `to_nilearn()["t"]` |
-| output `tfce` | `Result.tfce`, as `to_nilearn()["tfce"]` |
-| output `logp_max_tfce` | `-log10(p_fwe_tfce)`, as `to_nilearn()["logp_max_tfce"]` |
-| output `logp_max_t` | `-log10(p_fwe)`, as `to_nilearn()["logp_max_t"]` |
+| `masker` | the same masker as `space` of the `Volume`; `conn` is 6 unless given |
+| `n_perm=B - 1` | `n_perm=B` in `.tfce()`: the unpermuted data count as one draw |
+| `random_state` | `seed` in `.tfce()`; the draws themselves are not nilearn's |
+| output `t` | `res.stat`, as `to_nilearn()["t"]` |
+| output `tfce` | `res.tfce.map`, as `to_nilearn()["tfce"]` |
+| output `logp_max_tfce` | `-log10(res.tfce.p_fwe)`, as `to_nilearn()["logp_max_tfce"]` |
+| output `logp_max_t` | `-log10(res.fwe.p_fwe)`, as `to_nilearn()["logp_max_t"]` |
 
 The t map and the TFCE map agree to a relative tolerance of 1e-10. The p-values come from different random draws, so two runs agree only as two Monte Carlo runs do: for `B` draws each, `|p - p'| <= 4 * sqrt(m * (1 - m) * 2 / B) + 1 / B` with `m = (p + p') / 2`.
 
@@ -120,16 +121,17 @@ tested = X @ c
 keep = (c == 0) & (np.ptp(X, axis=0) > 0)  # confounds: weight 0 and not constant
 confounds = X[:, keep] if keep.any() else None
 if np.ptp(tested) == 0:                    # X @ c is constant: the intercept is tested
-    r = bd.one_sample(confounds, tail="positive" if tested[0] > 0 else "negative")  # t has the sign of mean, not of X @ c
+    fit = vol.one_sample(ns.Behavior(confounds=confounds) if confounds is not None else None)
+    r = fit.tfce(tail="positive" if tested[0] > 0 else "negative")  # t has the sign of mean, not of X @ c
 else:
-    r = bd.ols(tested, confounds, tail="positive")
+    r = vol.glm(ns.Behavior(tested, confounds=confounds)).tfce(tail="positive")
 ```
 
 - `tail="positive"` is nilearn's default `two_sided_test=False` (`second_level.py:1015`); `tail="two_sided"` is `two_sided_test=True`. neurostats's own default is `"two_sided"`.
 - Constant columns of `X` are left out of the confounds: the intercept is always in the model (nilearn's `model_intercept=True`, `second_level.py:1013`; there is no `False`).
 - A constant `tested` with a negative value is the intercept with `"positive"` and `"negative"` swapped; `t` changes sign.
 - A string contrast becomes a vector with nilearn's `expression_to_contrast_vector(expression, columns)` (`glm/contrasts.py:289`).
-- `n_perm=B` here is `n_perm=B - 1` there, as for `bd.ols`.
+- `n_perm=B` here is `n_perm=B - 1` there, as for `glm`.
 
 ### What matches nilearn, and what does not
 
@@ -139,15 +141,15 @@ else:
 
 ## How this is checked
 
-`python/tests/test_tfce_parity.py` compares `tfce` and `calculate_tfce` on 1000
+`tests/test_tfce_parity.py` compares `tfce` and `calculate_tfce` on 1000
 random maps and masks, each checked under the three tails (the three connectivities,
 three pairs of exponents). The values agree to a relative tolerance of 1e-12.
 
-`python/tests/test_ols.py::test_matches_nilearn_permuted_ols` compares `BrainData.ols` and `BrainData.one_sample` with `permuted_ols` on five small data sets: a tested regressor and the intercept, with and without confounds, the three tails. It checks the t map, the TFCE map and, within the band above, `p_fwe_tfce` and `p_fwe`; the p-values are not compared for a tested regressor with confounds, where the two shuffle schemes differ. `python/tests/test_ols.py::test_two_columns_match_nilearn_permuted_ols` compares each column of `bd.ols` on a two-column `y` with `permuted_ols` on a two-column `tested_vars`: the t map, the TFCE map and the two p-values per column.
+`tests/test_glm.py::test_matches_nilearn_permuted_ols` compares `Volume.glm` and `Volume.one_sample` with `permuted_ols` on five small data sets: a tested regressor and the intercept, with and without confounds, the three tails. It checks the t map, the TFCE map and, within the band above, `tfce.p_fwe` and `fwe.p_fwe`; the p-values are not compared for a tested regressor with confounds, where the two shuffle schemes differ. `tests/test_glm.py::test_two_columns_match_nilearn_permuted_ols` compares each column of `vol.glm` on a two-column score with `permuted_ols` on a two-column `tested_vars`: the t map, the TFCE map and the two p-values per column.
 
-`python/tests/test_ols.py::test_design_matrix_recipe_matches_nilearn` runs nilearn's `non_parametric_inference` on a design matrix and compares the recipe: two group columns with `c = [1, -1]`, the same with an intercept column and `c = [1, 1, 0]`, `[age, sex, intercept]` with `c = [1, 0, 0]`, and `[intercept, age]` with `c = [1, 0]` and `c = [-1, 0]`. `t` and `tfce` at 1e-10 in every case; `p_fwe` and `p_fwe_tfce` within the band, except for `[age, sex, intercept]`, where nilearn flips signs.
+`tests/test_glm.py::test_design_matrix_recipe_matches_nilearn` runs nilearn's `non_parametric_inference` on a design matrix and compares the recipe: two group columns with `c = [1, -1]`, the same with an intercept column and `c = [1, 1, 0]`, `[age, sex, intercept]` with `c = [1, 0, 0]`, and `[intercept, age]` with `c = [1, 0]` and `c = [-1, 0]`. `t` and `tfce` at 1e-10 in every case; `fwe.p_fwe` and `tfce.p_fwe` within the band, except for `[age, sex, intercept]`, where nilearn flips signs.
 
-`python/tests/test_io.py` checks `BrainData` and `Result.to_nilearn` against a `NiftiMasker`: the masked array equals `masker.transform(images)` for a list of 3-D images, a 4-D image and file names; every exported image equals `masker.inverse_transform(map)`; and the result is the same from images and from the masked array with a `Domain`. `python/tests/test_without_nilearn.py` runs the array paths, and a masker recognised by its attributes, in an interpreter where nilearn cannot be imported.
+`tests/test_io.py` checks `Volume` and `Results.to_nilearn` against a `NiftiMasker`: the masked array equals `masker.transform(images)` for a list of 3-D images, a 4-D image and file names; every exported image equals `masker.inverse_transform(map)`; and the result is the same from images and from the masked array with a `Domain`. `tests/test_without_nilearn.py` runs the array paths, and a masker recognised by its attributes, in an interpreter where nilearn cannot be imported.
 
 The tests run against the nilearn installed in the test environment; the rules were
 read from nilearn 0.14.1.

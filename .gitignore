@@ -9,9 +9,14 @@ rustc-ice-*.txt
 .DS_Store
 *.swp
 
-# Python binding (python/)
+# Python package and binding
 venv/
 *.so
 __pycache__/
 .pytest_cache/
-/python/dist/
+/dist/
+
+# Browser pages
+node_modules/
+/neurostats/_pages/
+/viewer/tests/fixtures/

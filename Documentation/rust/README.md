@@ -310,16 +310,25 @@ pub struct PermOpts<'a> {
     pub n_perm: u64,                     // draw budget, identity included; 1..=u32::MAX
     pub batch: usize,                    // draws per pass over the store; >= 1
     pub extend: Option<&'a NullState>,   // a null to continue
+    pub cancel: Option<&'a AtomicBool>,  // set it from another thread to stop the run
+    pub progress: Option<&'a AtomicUsize>, // the run adds its finished draws here
+    pub mean_last: bool,                 // the store's last basis vector is the row mean
 }
 ```
 
-`PermOpts::new(params, tail, seed, n_perm)` sets the default `batch` and `extend = None`. The batch size changes speed and memory, never a result: each dot product is one sum in subject order whatever the batch.
+`PermOpts::new(params, tail, seed, n_perm)` sets the default `batch`, `extend = None`, `cancel = None`, `progress = None` and `mean_last = false`. The batch size changes speed and memory, never a result: each dot product is one sum in subject order whatever the batch.
+
+The row mean as a nuisance term: build the store on `with_row_mean(basis, row_mean, data_scale)`, which appends `g`, the row mean residualised against `basis` at unit norm (`DegenerateDesign` when its residual is at most `1e-10 · max(‖row_mean‖, data_scale)`, `data_scale` the largest norm of a raw data column), and set `mean_last`. `PermProblem::ols` with a tested column and `PermProblem::gls` then shuffle the residual of the tested column against the basis without `g`, and project each draw off the whole basis: the draws of the model without the row mean, with the observed map of the model with it. The other constructors refuse `mean_last`. `Engine::Ols`, `Gls` and `Ridge` record it, so `extend` continues only a run with the same value.
 
 `PermWorkspace::new(&problem)` holds one thread's buffers: the batch matrix (`n × batch·p`), `batch` statistic maps, one TFCE map and a `TfceWorkspace`.
 
 `stat_batch(problem, draws, ws) -> &[f64]` returns the statistic maps of up to `batch` draws, one after another, without TFCE.
 
-`run_range(problem, draws, ws) -> NullPartial` runs the draws `draws` (a `Range<u64>` within `problem.draws()`) and returns their `NullPartial`: per draw the maximum over nodes of the tested t quantity and, with TFCE, of the tested TFCE quantity, and with TFCE per node a count of draws whose tested TFCE quantity reached the observed one (`≥`), and the number of failed draws. A failed draw (a NaN map) has `max_t` NaN (the maximum is a fold that returns NaN once a node is NaN); with TFCE it skips TFCE, its `max_tfce` is NaN and every node's count goes up by one. `NullPartial::merge` (the `Mergeable` impl) appends the other partial's maxima after its own and adds the counts and failed draws, so merging the partials of consecutive draw ranges in order gives the maxima in draw order. `NullPartial::empty(n_nodes, tfce)` is the identity to merge into. `finalize(problem, null) -> Result<Inference, NeuroError>` turns the merged null into the p-maps; it errors with `NeuroError::InvalidParams` if `null` does not hold exactly the problem's draws.
+`run_range(problem, draws, ws) -> Result<NullPartial, NeuroError>` runs the draws `draws` (a `Range<u64>` within `problem.draws()`) and returns their `NullPartial`: per draw the maximum over nodes of the tested t quantity and, with TFCE, of the tested TFCE quantity, and with TFCE per node a count of draws whose tested TFCE quantity reached the observed one (`≥`), and the number of failed draws. A failed draw (a NaN map) has `max_t` NaN (the maximum is a fold that returns NaN once a node is NaN); with TFCE it skips TFCE, its `max_tfce` is NaN and every node's count goes up by one. `NullPartial::merge` (the `Mergeable` impl) appends the other partial's maxima after its own and adds the counts and failed draws, so merging the partials of consecutive draw ranges in order gives the maxima in draw order. `NullPartial::empty(n_nodes, tfce)` is the identity to merge into. `finalize(problem, null) -> Result<Inference, NeuroError>` turns the merged null into the p-maps; it errors with `NeuroError::InvalidParams` if `null` does not hold exactly the problem's draws.
+
+Stopping a run: `run_range` and `run_threads` read the flag of `PermOpts::cancel` before each batch of draws and return `NeuroError::Cancelled` once it is set, with no partial result. A run that is not stopped gives the same bits with and without the flag.
+
+Progress: `run_range` adds the number of draws of each batch to `PermOpts::progress` once the batch is done, so another thread can read how far the run is. Several runs may share one counter. The counter changes no result.
 
 The tested quantity follows the tail:
 
@@ -402,8 +411,8 @@ let draws = problem.draws(); // 0..500
 let mut ws = PermWorkspace::new(&problem);
 
 let half = draws.end / 2;
-let a = run_range(&problem, draws.start..half, &mut ws);
-let b = run_range(&problem, half..draws.end, &mut ws);
+let a = run_range(&problem, draws.start..half, &mut ws).unwrap();
+let b = run_range(&problem, half..draws.end, &mut ws).unwrap();
 let mut merged = NullPartial::empty(dom.n_nodes(), true);
 merged.merge(&a);
 merged.merge(&b);
@@ -449,7 +458,7 @@ impl Store { pub fn gram(&self) -> Vec<f64> }
 - `lam` is the fixed ridge value, finite and `> 0`. `G + λI` is factorised once by `commonstats::linalg::cholesky` (only the upper triangle of `G` is read); `M = (G + λI)⁻¹` enters only through `solve_lower` and `solve_lower_t`.
 - With `e` the tested column residualised against the basis, draw `b` uses `z_b = (I − Q Q') e[π_b]`, with `π_b` from `commonstats::resample::draw_permutation`: the same shuffles as `PermProblem::ols` for the same seed and rows. Draw 0 is the identity.
 - Per node, with `d_j` the store column: GLS `r_j = z' M d_j / (sqrt(z' M z) · sqrt(d_j' M d_j))`; ridge `r_j = z' M d_j / (‖z‖ · ‖M d_j‖)`; then `t_j = r_j · sqrt(df / (1 − r_j²))` with `df = n − q − 1`. A node the store zeroed gets `t = 0`; a node with `1 − r_j² ≤ 4ε · df` gets `t = ±∞` by the sign of `r_j`. A draw whose `z_b` falls into the span of the basis (`‖z_b‖ ≤ 1e-10 ‖e‖`) is a failed draw, as for OLS: its `t` map is NaN (a zeroed node stays 0).
-- The loop, TFCE, voxel FWE, nulls and `extend` are shared with OLS. `Engine::Gls { lam }` and `Engine::Ridge { lam }` are recorded in `NullState`, and `extend` refuses another `lam` or kernel.
+- The loop, TFCE, voxel FWE, nulls and `extend` are shared with OLS. `Engine::Gls { lam, mean_last }` and `Engine::Ridge { lam, mean_last }` are recorded in `NullState`, and `extend` refuses another `lam` or kernel.
 - `q_fdr_bh` takes the parametric p of `t` under Student t with `df`. For GLS and ridge that is a convention: the null of these `t` is not exactly Student t. The permutation p-values are the test.
 - Errors: `InvalidParams` for `lam` not finite or `≤ 0`; `MismatchedLengths` for `gram.len() != n²`; `NonFiniteStat` for a non-finite `gram`; `DegenerateDesign` for `tested` in the span of the basis.
 
@@ -589,13 +598,13 @@ oracle. `tests/ols_oracle.rs` checks the model in process:
 - without confounds, the observed maps and nulls against the saved run, rel
   `1e-12` (`ols_without_confounds_matches_the_saved_run`).
 
-The Python binding compares the same engine in process with nilearn 0.14.1
+The Python package (`Volume.glm`) compares the same engine in process with nilearn 0.14.1
 `permuted_ols(..., tfce=True)`: the t map and the TFCE map to rel `1e-10` under
 `Weighting::Nilearn`, and `p_fwe` within a 4σ Monte Carlo band
-(`python/tests/test_ols.py::test_matches_nilearn_permuted_ols`).
-`Weighting::Nilearn` has no frozen fixture either: the Python binding checks
+(`tests/test_glm.py::test_matches_nilearn_permuted_ols` at the repo root).
+`Weighting::Nilearn` has no frozen fixture either: the Python package checks
 it in process against nilearn `calculate_tfce` on 1000 random maps and masks,
-each under the three tails, to rel `1e-12` (`python/tests/test_tfce_parity.py`), and `tfce` is
+each under the three tails, to rel `1e-12` (`tests/test_tfce_parity.py` at the repo root), and `tfce` is
 checked against `tfce_naive` here. The three tails are checked against
 `tfce_naive` (`tests/tfce_oracle.rs::g13_tails_match_naive`).
 `Domain`'s lattice neighbour rows are checked against a transcription of the
@@ -664,6 +673,8 @@ locally and pin/lock the machine first.
 
 ## CI gates
 
+The Rust gates run in `neurostats-rs/`:
+
 - `cargo fmt --all -- --check`
 - `cargo build --all-features`
 - `cargo test --all-features`
@@ -671,4 +682,4 @@ locally and pin/lock the machine first.
 - `cargo test --no-default-features --features std`
 - `cargo test --no-default-features`
 - `cargo build --no-default-features --target wasm32-unknown-unknown`
-- the `python` job: binding `clippy`, `maturin develop --release`, `pytest`
+- the `python` job: `cargo fmt --check` and `clippy` of the binding crate in `neurostats-py/`, then `maturin develop --release` and `pytest` at the repo root

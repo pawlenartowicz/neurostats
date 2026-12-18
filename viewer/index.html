@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>neurostats viewer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<main id="viewer">
+  <form id="side" onsubmit="return false">
+    <label>Map<select id="map"></select></label>
+    <label>Only where<select id="by"></select></label>
+    <label id="level-label"><span id="level-text">at or below</span><input id="level" type="number" step="any"></label>
+    <label>The rest<select id="rest"><option value=".35">faded<option value="0">hidden</select></label>
+    <label>Outline<input id="outline" type="range" min="0" max="1" step=".05" value=".3"></label>
+    <label>Layout<select id="layout"><option value="3">4 panels<option value="0">axial<option value="1">coronal<option value="2">sagittal<option value="4">3D<option value="mosaic">mosaic</select></label>
+    <details>
+      <summary>More</summary>
+      <label><input id="cut" type="checkbox"> Cut the 3D brain open</label>
+      <label>Colour range<input id="range" type="number" value="5" min="0.5" step="0.5"></label>
+      <label>Your own background<input id="own" type="file" accept=".nii,.gz"></label>
+    </details>
+    <button class="b" type="button" id="picture">Save picture</button>
+    <button class="b" type="button" id="download">Download maps</button>
+  </form>
+  <section id="view" aria-label="Brain">
+    <div id="title"><b id="name"></b><span id="summary"></span><span id="message" role="status"></span></div>
+    <div id="wrap"><canvas id="canvas" tabindex="0" aria-label="Brain slices and 3D brain"></canvas></div>
+    <div id="place" aria-live="polite"></div>
+  </section>
+</main>
+<script type="module" src="viewer.js"></script>
+</html>

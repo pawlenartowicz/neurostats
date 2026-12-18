@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>neurostats</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="viewer/style.css">
+<link rel="stylesheet" href="style.css">
+<header><h1>neurostats</h1></header>
+<main>
+  <div id="remote" class="strip" hidden></div>
+  <div id="lost" class="strip bad" role="alert" hidden></div>
+  <div id="bar">
+    <h2>Volume analysis</h2><span id="status" role="status"></span>
+    <div id="mode" role="group" aria-label="View"><button data-m="script" aria-pressed="false">Script</button><button data-m="steps" aria-pressed="false">UI</button><button data-m="both" aria-pressed="true">Both</button></div>
+    <button class="b" id="back" hidden>Back to analysis</button>
+    <button class="b" id="connect" hidden>Connect to server</button>
+    <button class="b" id="export-script">Export script</button>
+    <button class="b" id="export-results" disabled>Export results</button>
+  </div>
+  <div id="note" class="strip" role="status" hidden></div>
+  <div id="box" class="both">
+    <div id="cols">
+      <section id="script" aria-label="Script">
+        <div id="tab"><span>analysis.py</span><button class="q" id="libs" aria-expanded="false" aria-controls="lib">Libraries</button></div>
+        <form id="lib" hidden>
+          <div id="lib-list"></div>
+          <label>Another package <input id="lib-new" class="mono" placeholder="commonstats as cs" spellcheck="false"></label>
+          <button class="b">Add</button><span id="lib-bad" role="alert"></span>
+        </form>
+        <div id="editor"><div id="sheet"><div class="src"><pre class="lns" id="imports-lines"></pre><pre class="hl" id="imports"></pre></div><div id="cells"></div></div></div>
+      </section>
+      <div id="grip" role="separator" aria-orientation="vertical" aria-label="Move the border" aria-valuemin="25" aria-valuemax="65" aria-valuenow="48" tabindex="0"></div>
+      <section id="ui" aria-label="Steps"><ol id="steps"></ol></section>
+    </div>
+    <iframe id="vis" title="Result on the brain" hidden></iframe>
+  </div>
+</main>
+<dialog id="dialog"></dialog>
+<dialog id="files"></dialog>
+<script type="module" src="app.js"></script>
+</html>

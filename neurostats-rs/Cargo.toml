@@ -1,0 +1,67 @@
+[package]
+name = "neurostats"
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.85"  # edition 2024 floor, matches commonstats
+license = "GPL-3.0-or-later"
+description = "no_std, WASM-ready neuroimaging statistics: TFCE enhancement over masked-volume adjacency graphs, validated against MNE-Python."
+repository = "https://github.com/pawlenartowicz/neurostats"
+documentation = "https://docs.rs/neurostats"
+readme = "README.md"
+authors = ["Paweł Lenartowicz"]
+keywords = ["statistics", "neuroimaging", "tfce", "permutation", "wasm"]
+categories = ["mathematics", "science", "no-std", "wasm"]
+# `bench_reference.npz` and `bench_reference.json` are written and read only
+# by `scripts/run_bench_reference.py`; nothing in the crate needs them. The
+# 2.8 MB `tests/fixtures/tfce_bench.json` ships: integration tests, an inline
+# test of `src/tfce.rs` and the benches read it.
+exclude = ["tests/fixtures/bench_reference.npz", "tests/fixtures/bench_reference.json"]
+
+[dependencies]
+libm = "0.2"      # powf under no_std — pure-Rust, WASM-clean
+# Gram matrix, Cholesky, the draws (sign flips, row shuffles), the p-value
+# helpers, Mergeable and the Student t tail for FDR. `default-features = false`
+# keeps its float math on `libm`.
+commonstats = { version = "0.4.1", default-features = false }
+rayon = { version = "1.12", optional = true }   # thread pool for `run_threads`
+# Dense setup of BCA (eigendecompositions, Gram downdates), single-threaded.
+# Capped to its minor version: a faer update can move results.
+faer = { version = "~0.24.4", default-features = false, features = ["std"], optional = true }
+
+[features]
+default = ["std", "parallel"]
+# `permute` needs commonstats's `dist` (Student t) and `std::thread`, the BCA
+# setup needs faer; the TFCE
+# core and the brain store need only the always-on commonstats, so they stay
+# buildable for `no_std`/wasm.
+std = ["commonstats/dist", "dep:faer"]
+# rayon-backed splitting of the draw loop. Opt out with
+# `default-features = false` — a negative feature would not work, since cargo
+# features are additive and unify across the whole dependency graph.
+parallel = ["std", "dep:rayon"]
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"  # read tests/fixtures/*.json MNE goldens
+
+[lib]
+name = "neurostats"
+
+[[bench]]
+name = "tfce_bench"
+harness = false   # plain std::time::Instant timing — no criterion dependency
+
+[[bench]]
+name = "perm_bench"
+harness = false   # plain std::time::Instant timing — no criterion dependency
+required-features = ["parallel"]
+
+[[bench]]
+name = "cell_bench"
+harness = false   # plain std::time::Instant timing — no criterion dependency
+required-features = ["parallel"]
+
+# Mirrors the CI gate (`clippy --all-features -- -D warnings`) for local builds.
+# `unsafe_code`/`missing_docs` stay in lib.rs as the owning site.
+[lints.clippy]
+all = { level = "deny", priority = -1 }
