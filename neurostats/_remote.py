@@ -30,6 +30,8 @@ def attach(link: str) -> None:
     goes on without the connection."""
     import fcntl
 
+    from . import __version__
+
     folder = session_file().parent
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)
@@ -40,6 +42,10 @@ def attach(link: str) -> None:
         session = _running()
         if session is None:
             session, child, warning = _start(folder / "log.txt")
+        elif session["version"] != __version__:
+            warning = (f"The app already running on this server is neurostats {session['version']}, "
+                       f"not the installed {__version__}. To use {__version__}, stop it (Stop app) "
+                       "and connect again.")
         elif session.get("cwd") != os.getcwd():
             warning = (f"The app was already running in {session.get('cwd')}, so it stays there. "
                        f"To open it in {os.getcwd()}, stop it (Stop app) and connect again.")

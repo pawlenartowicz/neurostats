@@ -44,12 +44,7 @@ voxel indices are kept, and each neighbour row is derived from voxel
 coordinates on demand — no per-node neighbour list is stored, and the TFCE
 sweep runs in voxel-index space for a lattice domain.
 
-`from_csr` builds a *CSR* domain from the caller's own `(offsets,
-neighbours)` arrays — the route for surface meshes and scipy sparse matrices.
-`n = offsets.len() - 1`; `offsets` must be non-decreasing with `offsets[n] ==
-neighbours.len()`; every neighbour index `< n`; no self-loops. Symmetry is a
-documented precondition and is **not** checked — the TFCE sweep assumes it.
-Violations return `NeuroError::InvalidAdjacency`.
+`from_csr` builds a *CSR* domain from the caller's own `(offsets, neighbours)` arrays — the route for surface meshes and scipy sparse matrices. `n = offsets.len() - 1`; `offsets` must be non-decreasing with `offsets[n] == neighbours.len()`; every neighbour index `< n`; no self-loops; no neighbour repeated within a row; and the graph symmetric, which the TFCE sweep needs. Violations return `NeuroError::InvalidAdjacency`.
 
 Both representations answer `to_csr`, `neighbours_into`, `n_nodes`, and
 `n_edges` with the same graph, but `==` compares representations, so a
@@ -587,9 +582,6 @@ oracle. `tests/ols_oracle.rs` checks the model in process:
 - the maps, the nulls and the p-maps (TFCE and voxel FWE) of `tfce_ols` against a loop that refits
   every node for every draw, three tails
   (`o4_inference_matches_a_naive_loop`);
-- the behaviour-shuffle statistic against the loop written out: shuffle `e`,
-  fit the raw data on `[π_b(e), confounds, 1]`, read the t
-  (`o7_behaviour_shuffle_matches_a_loop_written_out`);
 - one node against CommonStats 0.4.1 `Ols::test` with `Method::Permutation`
   (the Smith method), every draw's t to rel `1e-12` and the same p, three
   tails (`ols_one_node_matches_commonstats_ols_permutation`);

@@ -84,6 +84,7 @@ def test_projection_matches_numpy(r):
 def test_shift_only_paints_the_shift_z(r):
     r = found(r, ["shift"])
     z = np.asarray(heatmaps(r.plot())[0].z, float)
+    assert (~np.isnan(z)).any()
     assert (z[~np.isnan(z)] == r.shift.z).all()
     assert "whole-brain shift z" in r.plot().layout.annotations[0].text
 
@@ -130,7 +131,9 @@ def test_zero_maps_build(r):
     zero = found(r, ["shared", "local"])
     object.__setattr__(zero, "local", dataclasses.replace(r.local, stat=np.zeros_like(r.local.stat)))
     object.__setattr__(zero, "shared", dataclasses.replace(r.shared, stat=np.zeros_like(r.shared.stat)))
-    assert all(np.nanmax(np.abs(np.asarray(h.z, float))) == 0 for h in heatmaps(zero.plot()))
+    hs = heatmaps(zero.plot())
+    assert len(hs) == 6
+    assert all(np.nanmax(np.abs(np.asarray(h.z, float))) == 0 for h in hs)
 
 
 def test_plot_loaded_needs_target(r, tmp_path):
@@ -138,7 +141,11 @@ def test_plot_loaded_needs_target(r, tmp_path):
     back = ns.BcaResult.load(tmp_path / "bca.npz")
     with pytest.raises(ValueError, match="pass target"):
         back.plot()
-    assert len(back.plot(type="both", target=mask_img(ellipsoid(), RAS)).data) > 0
+    got = heatmaps(back.plot(type="both", target=mask_img(ellipsoid(), RAS)))
+    want = heatmaps(r.plot(type="both"))
+    assert len(got) == len(want) > 0
+    for a, b in zip(got, want):
+        np.testing.assert_array_equal(np.asarray(a.z, float), np.asarray(b.z, float))
 
 
 def test_bad_type_raises(r):

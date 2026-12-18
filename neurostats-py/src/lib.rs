@@ -209,7 +209,7 @@ impl PyDomain {
         Ok(Self { inner })
     }
 
-    /// CSR `indptr` (`n+1`) and `indices`; symmetry is the caller's job.
+    /// CSR `indptr` (`n+1`) and `indices`; symmetric, no self-loops or repeats.
     #[staticmethod]
     fn from_csr(
         indptr: PyReadonlyArray1<'_, u32>,

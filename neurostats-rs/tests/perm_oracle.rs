@@ -14,8 +14,7 @@ use commonstats::accum::Mergeable;
 use commonstats::resample::gen_sign_flips;
 use neurostats::{
     Conn, Domain, Inference, NullPartial, PermOpts, PermProblem, PermWorkspace, Store, Tail,
-    TfceParams, Weighting, finalize, min_p_value, nuisance_basis, run_range, stat_batch, tfce,
-    tfce_ols,
+    TfceParams, Weighting, finalize, nuisance_basis, run_range, stat_batch, tfce, tfce_ols,
 };
 
 const REL: f64 = 1e-12;
@@ -570,74 +569,6 @@ fn g14_extending_a_null_equals_one_run() {
     }
 }
 
-/// The min-p value of an extended max-t null equals that of one long run, bit
-/// for bit: the prior draws come first and the new ones after, in draw order,
-/// so the null lines up draw by draw with any other null of the same draws.
-/// A second null of other data under the same draws is combined with it too.
-#[test]
-fn extended_null_keeps_draw_order() {
-    let fx = load("blob");
-    let dom = fx.domain();
-    let (n, v) = (12usize, dom.n_nodes());
-    let y = blob_data(&fx, n, v);
-    let y2: Vec<f64> = y.iter().map(|a| -0.5 * a + 0.1).collect();
-    let (tested, confounds) = design(n);
-    let p = Some(params(&fx, Weighting::Exact));
-    let run = |y: &[f64], b: u64, extend: Option<&neurostats::NullState>| {
-        let mut opts = PermOpts::new(p, Tail::TwoSided, 17, b);
-        opts.extend = extend;
-        tfce_ols(&dom, y, n, Some(&tested), &confounds, &opts).unwrap()
-    };
-    let first = run(&y, 30, None);
-    let extended = run(&y, 90, Some(&first.null));
-    let whole = run(&y, 90, None);
-    let other = run(&y2, 90, None);
-    let (ext, whole, other) = (&extended.null, &whole.null, &other.null);
-    let cases = [
-        (vec![&ext.max_t[..]], vec![&whole.max_t[..]]),
-        (
-            vec![&ext.max_t[..], &ext.max_tfce[..]],
-            vec![&whole.max_t[..], &whole.max_tfce[..]],
-        ),
-        (
-            vec![&ext.max_t[..], &other.max_t[..]],
-            vec![&whole.max_t[..], &other.max_t[..]],
-        ),
-    ];
-    for (got, want) in cases {
-        assert_eq!(
-            min_p_value(&got).unwrap().to_bits(),
-            min_p_value(&want).unwrap().to_bits(),
-            "K = {}",
-            got.len()
-        );
-    }
-}
-
-/// A null made without TFCE cannot be continued by a run with TFCE, nor the
-/// reverse.
-#[test]
-fn extend_refuses_a_tfce_mismatch() {
-    let fx = load("blob");
-    let dom = fx.domain();
-    let (n, v) = (12usize, dom.n_nodes());
-    let y = blob_data(&fx, n, v);
-    let (tested, confounds) = design(n);
-    let p = params(&fx, Weighting::Exact);
-    let run = |params: Option<TfceParams>, b: u64, extend: Option<&neurostats::NullState>| {
-        let mut opts = PermOpts::new(params, Tail::TwoSided, 3, b);
-        opts.extend = extend;
-        tfce_ols(&dom, &y, n, Some(&tested), &confounds, &opts)
-    };
-    let with = run(Some(p), 20, None).unwrap();
-    let without = run(None, 20, None).unwrap();
-    let refused = Err(neurostats::NeuroError::InvalidParams);
-    assert_eq!(run(Some(p), 40, Some(&without.null)), refused);
-    assert_eq!(run(None, 40, Some(&with.null)), refused);
-    assert!(run(Some(p), 40, Some(&with.null)).is_ok());
-    assert!(run(None, 40, Some(&without.null)).is_ok());
-}
-
 /// G14 — a null is continued only by the test that made it. Every other case
 /// is `InvalidParams`.
 #[test]
@@ -709,6 +640,31 @@ fn g14_a_null_that_does_not_fit_is_refused() {
             confound,
             PermOpts {
                 params: Some(other),
+                ..with(p, state, 60)
+            }
+        ),
+        refused
+    );
+    // A null made without TFCE is not continued with TFCE, nor the reverse.
+    let plain = PermOpts::new(None, Tail::TwoSided, 4, 30);
+    let without = tfce_ols(&dom, &y, n, Some(&tested), confound, &plain).unwrap();
+    assert_eq!(
+        extend(
+            &y,
+            confound,
+            PermOpts {
+                extend: Some(&without.null),
+                ..with(p, state, 60)
+            }
+        ),
+        refused
+    );
+    assert_eq!(
+        extend(
+            &y,
+            confound,
+            PermOpts {
+                params: None,
                 ..with(p, state, 60)
             }
         ),

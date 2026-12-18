@@ -17,6 +17,7 @@ A new Python API, a viewer and an app. 0.3.x Python scripts need changes; the nu
 - Progress bars for long runs.
 - `Results.save` writes file format 4; 0.3 files are refused.
 - tqdm and nibabel are now required.
+- `Domain.from_csr` refuses a graph that is not symmetric or repeats a neighbour within a row (`ValueError` in Python, `NeuroError::InvalidAdjacency` in Rust).
 - `res.view()` shows the maps on the brain in the browser.
 - `ns.app()` (or `python -m neurostats`) runs the whole analysis as a page in the browser, also on a server over SSH.
 - The Rust crate is in `neurostats-rs/` and the Python package at the repository root.

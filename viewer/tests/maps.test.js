@@ -39,9 +39,7 @@ test('the mosaic covers the slices that hold values', () => {
   const map = new Float32Array(60)
   map[0] = 1
   map[59] = 1
-  const z = mosaic(map, A, dims).match(/-?[\d.]+/g).map(Number)
-  assert.equal(z.length, 8)
-  assert.ok(z.every((v, k) => v > -6 && v < -2 && (k === 0 || v > z[k - 1])))
+  assert.equal(mosaic(map, A, dims), 'A -5.8 -5.3 -4.8 -4.3 ; A -3.8 -3.3 -2.8 -2.3')
 })
 
 test('the range leaves out zeros and the 2% at each end', () => {

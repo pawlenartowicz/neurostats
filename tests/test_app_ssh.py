@@ -529,6 +529,17 @@ def test_the_app_on_the_server_opens_in_the_folder_given(here):
 
 
 @needs_sshd
+def test_an_older_app_on_the_server_is_named(here):
+    here.connect()
+    assert here.until("connected", "failed")["warning"] is None
+    here.local.ask("POST", "/api/disconnect")
+    path = here.there.remote / "session.json"
+    path.write_text(json.dumps({**here.there.session(), "version": "0.0.1"}))
+    here.connect()
+    assert "neurostats 0.0.1, not the installed" in here.until("connected", "failed")["warning"]
+
+
+@needs_sshd
 def test_key_with_passphrase_asks_in_the_page(here):
     subprocess.run(["ssh-keygen", "-q", "-p", "-P", "", "-N", "open sesame", "-f", here.folder / "user"], check=True)
     here.connect()
@@ -626,9 +637,6 @@ def fake_python(folder, check):
     ({"python": "2.7.18"}, "old_python"),
     ({"python": "3.10.4"}, "old_python"),
     ({"os": "win32"}, "unsupported_os"),
-    ({"neurostats": None}, "missing"),
-    ({"neurostats": "0.3.1"}, "outdated"),
-    ({"neurostats": bump(ns.__version__, 1)}, "outdated_local"),
 ])
 def test_server_check(here, change, reason):
     here.connect(fake_python(here.folder, {**REAL, **change}))
@@ -638,15 +646,17 @@ def test_server_check(here, change, reason):
 
 
 @needs_sshd
-@pytest.mark.parametrize("server, install, where", [
-    (None, f'-m pip install "neurostats~={ns.__version__}"', "ssh "),
-    ("0.3.1", f'-m pip install -U "neurostats~={ns.__version__}"', "ssh "),
-    (bump(ns.__version__, 1), f'-m pip install -U "neurostats~={bump(ns.__version__, 1)}"', "this computer"),
+@pytest.mark.parametrize("server, reason, install, where", [
+    (None, "missing", f'-m pip install "neurostats~={ns.__version__}"', "ssh "),
+    ("0.3.1", "outdated", f'-m pip install -U "neurostats~={ns.__version__}"', "ssh "),
+    (bump(ns.__version__, 1), "outdated_local", f'-m pip install -U "neurostats~={bump(ns.__version__, 1)}"', "this computer"),
 ])
-def test_install_lines(here, server, install, where):
+def test_install_lines(here, server, reason, install, where):
     fake = fake_python(here.folder, {**REAL, "neurostats": server})
     here.connect(fake)
     s = here.until("failed", "connected")
+    assert (s["state"], s["reason"]) == ("failed", reason)
+    assert here.there.session() is None
     python = sys.executable if where == "this computer" else str(fake)
     assert s["install"] == f"{shlex.quote(python)} {install}"
     assert where in s["error"] and "127.0.0.1" in s["error"]

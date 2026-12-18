@@ -292,16 +292,6 @@ def test_save_load_and_extend_after_each_call(kind, tmp_path):
         other(n_perm=2 * B, extend=back)
 
 
-def test_format_3_is_refused(tmp_path):
-    res = fits()["glm"].fwe(n_perm=B)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        arrays, meta = res._parts()
-    ns._arrays.save_npz(tmp_path / "old.npz", arrays, '{"format": 3}')
-    with pytest.raises(ValueError, match="file format 3"):
-        ns.Results.load(tmp_path / "old.npz")
-
-
 # --- rows paired by position, and check_data ---------------------------------
 
 

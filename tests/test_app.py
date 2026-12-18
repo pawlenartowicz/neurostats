@@ -399,18 +399,30 @@ def server(tmp_path_factory):
 
 
 def test_request_without_token_is_refused(server):
+    before = server.state()["parts"][0]["ran"]
     for token in ("", "wrong", "é"):
         c = http.client.HTTPConnection("127.0.0.1", int(server.port), timeout=10)
         c.request("POST", "/api/run", json.dumps({"part": 0, "code": "1", "imports": ""}),
                   {"X-Token": token.encode()})
         assert c.getresponse().status == 403
-    assert server.state()["parts"][0]["ran"] is None
+    assert server.state()["parts"][0]["ran"] == before
 
 
 def test_wrong_host_is_refused(server):
     for path in ("/", "/api/state"):
         assert server.ask("GET", path, Host=f"evil.example:{server.port}")[0] == 403
         assert server.ask("GET", path, Host="localhost:1")[0] == 200
+        assert server.ask("GET", path, Host="localhost")[0] == 200
+
+
+def test_body_is_not_read_before_the_token(server):
+    # A body announced but never sent: reading it first would hang until the timeout.
+    c = http.client.HTTPConnection("127.0.0.1", int(server.port), timeout=10)
+    c.putrequest("POST", "/api/run")
+    c.putheader("Content-Length", str(10**9))
+    c.endheaders()
+    assert c.getresponse().status == 403
+    assert server.ask("POST", "/api/run", **{"Content-Length": "x"})[0] == 400
 
 
 def test_files_of_the_page_and_the_viewer(server):

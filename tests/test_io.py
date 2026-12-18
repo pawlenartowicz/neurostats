@@ -344,25 +344,20 @@ def test_target_is_needed_without_an_origin_and_replaces_one(scene, tmp_path):
 def test_to_nilearn_refusals(scene):
     s = scene
     res = run(s.imgs, s.masker, x=s.x)
+    # A mask with one voxel fewer, as an image and inside a masker.
+    smaller = s.mask.copy()
+    smaller[tuple(np.argwhere(s.mask)[0])] = False
+    smaller_img = nib.Nifti1Image(smaller.astype(np.uint8), s.affine)
+    v = int(s.mask.sum())
+    wrong_count = f"the result has {v} nodes, the mask of target has {v - 1} voxels"
     for target, match in [
         (ns.Domain.from_mask(s.mask), "target must be a fitted masker or a mask image, got Domain"),
         (s.mask, "target must be a fitted masker or a mask image, got ndarray"),
         ("mask.nii.gz", "target must be a fitted masker or a mask image, got str"),
         (NiftiMasker(mask_img=s.mask_img), "not fitted"),
         (surface_masker(), "mask_img_ is not an image"),
+        (smaller_img, wrong_count),
+        (NiftiMasker(mask_img=smaller_img).fit(), wrong_count),
     ]:
         with pytest.raises(ValueError, match=match):
-            res.to_nilearn(target=target)
-
-
-def test_to_nilearn_refuses_wrong_node_count(scene):
-    s = scene
-    res = run(s.imgs, s.masker, x=s.x)
-    # A mask with another number of voxels, as an image and inside a masker.
-    smaller = s.mask.copy()
-    smaller[tuple(np.argwhere(s.mask)[0])] = False
-    smaller_img = nib.Nifti1Image(smaller.astype(np.uint8), s.affine)
-    v = int(s.mask.sum())
-    for target in (smaller_img, NiftiMasker(mask_img=smaller_img).fit()):
-        with pytest.raises(ValueError, match=f"the result has {v} nodes, the mask of target has {v - 1} voxels"):
             res.to_nilearn(target=target)

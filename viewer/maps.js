@@ -35,7 +35,7 @@ export function mmAt(index, A, dims) {
  * The maps are float32, so a p of exactly .05 is a little above the double .05;
  * the level is rounded the same way.
  */
-export function passes(rule, i) {
+function passes(rule, i) {
   if (rule.kind === 'p') return rule.data[i] <= Math.fround(rule.level)
   if (rule.kind === 'abs') return Math.abs(rule.data[i]) >= Math.fround(rule.level)
   return true

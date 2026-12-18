@@ -9,9 +9,10 @@ MNE/NumPy/SciPy are generation-time tools only — never crate or CI dependencie
 Per case the fixture stores the input (dims, conn, mask, stat, params), MNE's
 enhanced map (`expected_mne`, from `mne.stats.cluster_level._find_clusters`,
 tail=1, cross-checked once against the public
-`permutation_cluster_1samp_test` route), an independent NumPy transcription of
-the stepped Smith–Nichols sum (`expected_smith_nichols`, same thresholds and
-strict membership, weight h_i^H * step — a self-reference, not an oracle), and
+`permutation_cluster_1samp_test` route), our own NumPy transcription of the
+stepped Smith–Nichols sum (`expected_smith_nichols`, same thresholds and strict
+membership, weight h_i^H * step; separate code from neurostats, but not an
+outside reference), and
 MNE's best-of-3 wall time (`mne_seconds`).
 
 Fixture node order = row-major (C) scan of the in-mask voxels, the same order
@@ -60,7 +61,8 @@ def adjacency(mask, conn):
 
 
 def smith_nichols(stat, adj, start, step, e, h):
-    """Independent stepped Smith–Nichols sum: sum_i h_i^H * step * extent_i^E,
+    """Our own stepped Smith–Nichols sum (separate code from neurostats, but not
+    an outside reference): sum_i h_i^H * step * extent_i^E,
     thresholds np.arange(start, max, step), strict membership."""
     ths = np.arange(start, stat.max(), step)
     out = np.zeros(stat.size)

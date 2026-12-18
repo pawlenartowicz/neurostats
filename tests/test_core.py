@@ -26,18 +26,13 @@ def band_sum(dom, stat, ths, ws, e):
     return out[dom.mask]
 
 
-def test_conn_defaults_to_6():
-    mask = np.ones((2, 2, 2), dtype=bool)
-    assert ns.Domain.from_volume((2, 2, 2)).n_edges == ns.Domain.from_volume((2, 2, 2), conn=6).n_edges
-    assert ns.Domain.from_mask(mask).n_edges == ns.Domain.from_mask(mask, conn=6).n_edges
-    assert ns.Domain.from_volume((2, 2, 2)).n_edges != ns.Domain.from_volume((2, 2, 2), conn=26).n_edges
-
-
 def test_conn_and_mask_layout_reach_the_crate():
     # Directed edge counts of a full 3x3x3 volume, by hand: 6-conn has 3 axes x 18
     # face pairs = 54 pairs; 18-conn adds 3 planes x 2 diagonals x 12 = 72; 26-conn
     # adds 4 body diagonals x 8 = 32. Each pair is two directed edges.
     assert [ns.Domain.from_volume((3, 3, 3), conn=c).n_edges for c in (6, 18, 26)] == [108, 252, 316]
+    assert ns.Domain.from_volume((3, 3, 3)).n_edges == 108
+    assert ns.Domain.from_mask(np.ones((3, 3, 3), dtype=bool)).n_edges == 108
     # Two voxels adjacent along axis 0 of a (2, 3, 1) mask; with the axes read
     # reversed they would not touch.
     m = np.zeros((2, 3, 1), dtype=bool)

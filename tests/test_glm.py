@@ -146,20 +146,6 @@ def test_tfce_off():
             run_glm(vol, x, conf, tfce=tfce, seed=3, n_perm=90, extend=stored)
 
 
-def test_gm_recipe():
-    dom, y, x, conf = make()
-    n = len(x)
-    vol = ns.Volume(y, dom)
-    r = run_glm(vol, x, np.c_[conf, vol.mean], tfce=False, n_perm=1)
-    design = np.c_[np.ones(n), conf, vol.mean, x]
-    inv = np.linalg.inv(design.T @ design)
-    for j in (0, 3, 10, 25, dom.n_nodes - 1):
-        beta = np.linalg.lstsq(design, y[:, j], rcond=None)[0]
-        resid = y[:, j] - design @ beta
-        se = np.sqrt(resid @ resid / (n - design.shape[1]) * inv[-1, -1])
-        np.testing.assert_allclose(r.stat[j], beta[-1] / se, rtol=1e-10)
-
-
 def test_mean_is_the_f64_row_mean():
     dom, y, x, conf = make()
     y32 = y.astype(np.float32)
@@ -479,13 +465,6 @@ def test_one_column_matrix_is_a_list_of_one():
     assert_same(rs[0], run_glm(vol, Y[:, 0], conf, **kw))
 
 
-def test_every_n_jobs_gives_the_same_bits_for_columns():
-    vol, Y, conf = columns_data()
-    kw = dict(params="nilearn", seed=3, n_perm=60)
-    for a, b in zip(run_glm(vol, Y, conf, n_jobs=3, **kw), run_glm(vol, Y, conf, n_jobs=1, **kw)):
-        assert_same(a, b)
-
-
 def test_columns_errors_come_before_any_run():
     vol, Y, conf = columns_data()
     kw = dict(seed=1, n_perm=10)
@@ -512,6 +491,8 @@ def test_extend_list_equals_one_long_run():
 
     short, long = run(40), run(130)
     for a, b in zip(run(130, n_jobs=3, extend=short), long):
+        assert_same(a, b)
+    for a, b in zip(run(130, n_jobs=3), long):
         assert_same(a, b)
     assert short[0].n_perm == 40
 

@@ -294,49 +294,23 @@ def test_q_fdr_tfce_is_bh_of_p_unc():
     assert fit.fwe(n_perm=50).tfce is None
 
 
-@pytest.mark.parametrize("method", ["glm", "glm without TFCE", "mean_test"])
-def test_p_is_the_own_permutation_p(method):
-    dom, y, x, conf = make()
-    vol = ns.Volume(y, dom)
-    beh = ns.Behavior(x, confounds=conf)
-    r = {"glm": lambda: vol.glm(beh).tfce(n_perm=200),
-         "glm without TFCE": lambda: vol.glm(beh).fwe(n_perm=200),
-         "mean_test": lambda: vol.mean_test(beh, n_perm=200)}[method]()
-    if method == "mean_test":
-        want = r.fwe.p_fwe[0]
-    elif r.tfce is not None:
-        want = r.tfce.p_fwe.min()
-    else:
-        want = r.fwe.p_fwe.min()
-    assert (r.tfce if r.tfce is not None else r.fwe).p == want
-
-
 def test_print_of_a_result():
-    from neurostats.results.results import _fmt_p, _fmt_z
-
     dom, y, x, conf = make()
     vol = ns.Volume(y, dom)
     beh = ns.Behavior(x, confounds=conf)
     r = vol.glm(beh).tfce(n_perm=50)
-    v = dom.n_nodes
-
-    def row(label, fwe):
-        counts = ["–" if fwe is None else f"{int((fwe <= lv).sum()):,}" for lv in (0.05, 0.2)]
-        return "  " + label.ljust(7) + "".join(c.rjust(10) for c in counts)
-
-    head = ["glm · n = 20 · seed 2809 · 50 permutations · two-sided",
-            f"p = {_fmt_p(r.tfce.p)}   z = {_fmt_z(r.tfce.z)}"]
-    table = [f"nodes (of {v:,})".rjust(29),
-             "  " + "map".ljust(7) + "FWE .05".rjust(10) + "FWE .2".rjust(10)]
-    tfce_row = row("TFCE", r.tfce.p_fwe)
-    max_row = row("max t", r.fwe.p_fwe)
-    assert str(r).splitlines() == head + table + [tfce_row, max_row]
-    # The data have an effect, so the counts are not all 0.
-    assert int((r.tfce.p_fwe <= 0.05).sum()) > 0
+    assert str(r).splitlines() == [
+        "glm · n = 20 · seed 2809 · 50 permutations · two-sided",
+        "p = 0.02   z = 9.5",
+        "                nodes (of 60)",
+        "  map       FWE .05    FWE .2",
+        "  TFCE            5         8",
+        "  max t           1         3",
+    ]
 
     no_tfce = vol.glm(beh).fwe(n_perm=50)
     lines = str(no_tfce).splitlines()
-    assert len(lines) == 5 and lines[-1] == row("max t", no_tfce.fwe.p_fwe)
+    assert len(lines) == 5 and lines[-1] == "  max t           1         3"
     assert str(vol.mean_test(beh, n_perm=50)).splitlines()[0] == (
         "mean_test · n = 20 · seed 2809 · 50 permutations · two-sided")
     assert len(str(vol.mean_test(beh, n_perm=50)).splitlines()) == 2

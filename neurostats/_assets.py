@@ -82,7 +82,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def refused(self) -> bool:
         """Answers 403 and returns true for a request under another host."""
-        if self.headers.get("Host", "").rpartition(":")[0] in ("127.0.0.1", "localhost"):
+        if self.headers.get("Host", "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost"):
             return False
         self.send_error(403)
         return True

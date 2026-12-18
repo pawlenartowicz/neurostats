@@ -311,6 +311,7 @@ test('the folder tree opens in the folder of the app and picks a relative path',
   await page.click('[data-pick=root]')
   await page.locator('#where', { hasText: '/mri' }).waitFor()
   await page.click('#files [value=""]')
+  assert.equal(await page.inputValue('#root'), 'mri')
 })
 
 test('a page left open asks for the state every 30 minutes', async t => {

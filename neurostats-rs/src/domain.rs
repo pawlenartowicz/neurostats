@@ -217,10 +217,10 @@ impl Domain {
     ///
     /// `n = offsets.len() − 1` (empty `offsets` is an error); `offsets` must be
     /// non-decreasing with `offsets[n] == neighbours.len()`; every neighbour
-    /// index `< n`; no self-loops. Symmetry is a documented precondition and is
-    /// **not** checked — the TFCE sweep assumes it; the Python
-    /// `Domain.from_adjacency` symmetrises before calling this. Node `i`'s
-    /// neighbours are `neighbours[offsets[i]..offsets[i+1]]` in the order given.
+    /// index `< n`; no self-loops; no neighbour repeated within a row; and the
+    /// graph symmetric (`j` among `i`'s neighbours exactly when `i` is among
+    /// `j`'s), which the TFCE sweep needs. Node `i`'s neighbours are
+    /// `neighbours[offsets[i]..offsets[i+1]]` in the order given.
     ///
     /// Errors: [`NeuroError::InvalidAdjacency`].
     ///
@@ -253,6 +253,22 @@ impl Domain {
                 if q as usize >= n || q as usize == i {
                     return Err(NeuroError::InvalidAdjacency);
                 }
+            }
+        }
+        // Each row sorted, so a repeat sits next to its twin and the reverse
+        // edge is a binary search.
+        let mut sorted = neighbours.clone();
+        let row = |i: usize| offsets[i] as usize..offsets[i + 1] as usize;
+        for i in 0..n {
+            sorted[row(i)].sort_unstable();
+        }
+        for i in 0..n {
+            let r = &sorted[row(i)];
+            if r.windows(2).any(|w| w[0] == w[1])
+                || r.iter()
+                    .any(|&q| sorted[row(q as usize)].binary_search(&(i as u32)).is_err())
+            {
+                return Err(NeuroError::InvalidAdjacency);
             }
         }
         Ok(Self {
@@ -626,6 +642,16 @@ mod tests {
         // self-loop
         assert_eq!(
             Domain::from_csr(alloc::vec![0, 1, 2], alloc::vec![0, 0]).unwrap_err(),
+            NeuroError::InvalidAdjacency
+        );
+        // one-way edge 0 -> 1
+        assert_eq!(
+            Domain::from_csr(alloc::vec![0, 1, 1], alloc::vec![1]).unwrap_err(),
+            NeuroError::InvalidAdjacency
+        );
+        // repeated neighbour
+        assert_eq!(
+            Domain::from_csr(alloc::vec![0, 2, 4], alloc::vec![1, 1, 0, 0]).unwrap_err(),
             NeuroError::InvalidAdjacency
         );
         // empty graph with one node is fine

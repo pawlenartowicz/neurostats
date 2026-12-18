@@ -226,7 +226,6 @@ fn bca_draw_is_the_observed_draw_of_the_shuffled_behaviour() {
     let lay = layout(&fx, s.radius_mm, s.stride);
     let n = fx.n;
     let e = unit_resid(&fx.x, &store);
-    let mut checks = 0;
     let pat = PermOpts::new(None, Tail::TwoSided, 2809, 13);
     let loc = PermOpts::new(None, Tail::Positive, 2809, 13);
     let pp = patterns(&dom, &store, &fx.y, &fx.x, fx.lam, &pat);
@@ -250,7 +249,6 @@ fn bca_draw_is_the_observed_draw_of_the_shuffled_behaviour() {
         let want = obs.stat_obs().iter().map(|t| t * t).sum::<f64>() / rp.df as f64;
         let got = rp.null.sum_t[b as usize];
         assert!((got - want).abs() <= 1e-12 * want, "sum draw {b}");
-        checks += 1;
         let obs = searchlight(&lay, &store, &fx.y, &xb, s.n_comp, &one(Tail::Positive)).unwrap();
         let map = stat_batch(&pl, b..b + 1, &mut wl);
         assert_map_close(
@@ -260,9 +258,7 @@ fn bca_draw_is_the_observed_draw_of_the_shuffled_behaviour() {
             1e-10,
             1e-12,
         );
-        checks += 1;
     }
-    assert_eq!(checks, 24);
 }
 
 /// The serial run of `p` (90 draws), checked equal to the merge of three
@@ -424,16 +420,13 @@ fn degenerate_voxel_gives_zero_and_no_nan() {
     assert_eq!(pl.local_z()[flat], 0.0);
     assert!(pl.local_z().iter().all(|z| z.is_finite()));
     let (mut wp, mut wl) = (PermWorkspace::new(&pp), PermWorkspace::new(&pl));
-    let mut draws = 0;
     for b in 0..20u64 {
         let t = stat_batch(&pp, b..b + 1, &mut wp);
         assert_eq!(t[flat], 0.0, "draw {b}");
         assert!(t.iter().all(|x| !x.is_nan()), "patterns draw {b}");
         let map = stat_batch(&pl, b..b + 1, &mut wl);
         assert!(map.iter().all(|x| x.is_finite()), "searchlight draw {b}");
-        draws += 1;
     }
-    assert_eq!(draws, 20);
 }
 
 /// A sphere of one voxel has one component, fewer than `n_comp`: its R² is

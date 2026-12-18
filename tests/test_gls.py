@@ -114,10 +114,11 @@ def test_gls_shares_draws_with_glm():
     dom, y, x, conf = make()
     vol = ns.Volume(y, dom)
     beh = ns.Behavior(x, confounds=conf)
-    tests = [vol.glm(beh).tfce(n_perm=50).tfce, vol.gls(beh).tfce(n_perm=50).tfce,
-             vol.ridge(beh).tfce(n_perm=50).tfce, vol.mean_test(beh, n_perm=50).fwe]
-    p = ns.min_p_value(tests)
-    assert min(t.p for t in tests) <= p <= 1
+    glm = vol.glm(beh).fwe(n_perm=200).fwe.null[1:]
+    # Same shuffles make the per-draw maxima of different methods move together.
+    for kernel in ("gls", "ridge"):
+        null = getattr(vol, kernel)(beh).fwe(n_perm=200).fwe.null[1:]
+        assert np.corrcoef(glm, null)[0, 1] > 0.5
 
 
 def test_gram_cache_reused():

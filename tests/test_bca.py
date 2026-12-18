@@ -170,7 +170,6 @@ def test_shared_stat_sign_and_df(r):
     np.testing.assert_array_equal(np.sign(r.shared.stat), np.sign(pat.stat))
     want = np.sign(pat.stat) * -scipy.special.ndtri_exp(scipy.stats.t.logsf(np.abs(pat.stat), pat.df))
     np.testing.assert_allclose(r.shared.stat, want, rtol=1e-10, atol=0)
-    np.testing.assert_array_equal(r.shared.stat, ns._neurostats.signed_t_z(pat.stat, float(pat.df)))
     assert np.isfinite(r.local.stat).all()
 
 

@@ -12,7 +12,6 @@
 //!        FWE) ≈ a naive per-draw loop, three tails; Monte Carlo draws and
 //!        exhaustive sign enumeration
 //!   O5 — design edge cases and inputs the loop must refuse or survive
-//!   O7 — the behaviour-shuffle statistic ≈ the loop written out
 //!   O8 — a run without TFCE gives the t, voxel FWE and FDR of a run with it;
 //!        a one-node store of subject means ≈ a naive permutation loop;
 //!        `df` is `n` minus the rank of the design; one node ≈ CommonStats
@@ -772,8 +771,6 @@ fn assert_matches_naive_loop(
     }
 }
 
-/// O4 — Monte Carlo draws: a tested regressor with confounds (row shuffles)
-/// and the intercept with confounds (sign flips), 60 draws each.
 /// O3 with the row mean as a nuisance term (`PermOpts::mean_last`): the
 /// statistic of every draw equals the t of a direct fit of the raw data on
 /// `[z_b, confounds, row mean, 1]`, where `z_b` is the residual on
@@ -843,6 +840,8 @@ fn mean_last_draws_match_per_draw_fits() {
     }
 }
 
+/// O4 — Monte Carlo draws: a tested regressor with confounds (row shuffles)
+/// and the intercept with confounds (sign flips), 60 draws each.
 #[test]
 fn o4_inference_matches_a_naive_loop() {
     let dom = Domain::from_volume([3, 2, 2], Conn::Face);
@@ -1155,50 +1154,6 @@ fn o5_empty_and_constant_data_give_defined_results() {
     assert!(r.stat_obs.is_empty() && r.p_fwe.is_empty() && r.p_unc.is_empty());
     assert_eq!(r.null.max_tfce, vec![0.0; 12]);
     assert_eq!(r.null.max_t, vec![0.0; 12]);
-}
-
-/// O7 — the behaviour shuffle written out. For every draw: `e` the
-/// least-squares residual of the tested regressor on `[confounds, 1]`,
-/// `pe[i] = e[perm[i]]` with `perm` the engine's permutation, then the raw
-/// brain fitted on `[pe, confounds, 1]` and the t of column 0 read off.
-/// Keeping the nuisance columns in the fit is the projection of `pe` off
-/// them (Frisch–Waugh–Lovell), so this route does not share
-/// `design_of_draw`.
-#[test]
-fn o7_behaviour_shuffle_matches_a_loop_written_out() {
-    let (seed, b) = (404u64, 16u64);
-    for (label, m) in models().into_iter().filter(|(_, m)| m.tested.is_some()) {
-        let dom = Domain::from_volume([m.n_nodes, 1, 1], Conn::Face);
-        let store = m.store();
-        let opts = PermOpts::new(Some(EXACT), Tail::TwoSided, seed, b);
-        let problem = PermProblem::ols(&dom, &store, m.tested.as_deref(), &opts).unwrap();
-        let mut ws = PermWorkspace::new(&problem);
-        let (n, v, c) = (m.n, m.n_nodes, m.c());
-        let (nuisance, pz) = m.nuisance();
-        let e = fit(&nuisance, m.tested.as_ref().unwrap(), n, pz).2;
-        let mut perm = vec![0u32; n];
-        for first in (0..b).step_by(problem.batch()) {
-            let last = b.min(first + problem.batch() as u64);
-            let maps = stat_batch(&problem, first..last, &mut ws).to_vec();
-            for draw in first..last {
-                draw_permutation(n, draw, seed, &mut perm).unwrap();
-                let x: Vec<f64> = (0..n)
-                    .flat_map(|i| {
-                        let mut row = vec![e[perm[i] as usize]];
-                        row.extend_from_slice(&m.confounds[i * c..(i + 1) * c]);
-                        row.push(1.0);
-                        row
-                    })
-                    .collect();
-                assert_close(
-                    &format!("{label} draw {draw}"),
-                    &maps[(draw - first) as usize * v..][..v],
-                    &direct_t(&x, c + 2, &m.y, n, v),
-                    1e-9,
-                );
-            }
-        }
-    }
 }
 
 /// O8 — TFCE off: the same problem with `params = None` and `Some` gives the

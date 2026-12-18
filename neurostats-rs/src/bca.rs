@@ -347,6 +347,9 @@ mod tests {
 
     #[test]
     fn top_k_matches_the_full_decomposition() {
+        // A 1 x 1 matrix has the single unit eigenvector.
+        let one = Mat::from_fn(1, 1, |_, _| 3.0);
+        assert_eq!(top_k(&one, 1).unwrap()[(0, 0)], 1.0);
         let (n, m, k) = (30, 200, 8);
         let mut r = lcg(7);
         // Rows scaled by 0.9^i: plain LCG rows give a Gram whose eigenvalues
@@ -433,11 +436,5 @@ mod tests {
         assert_eq!(edge, [0.0, f64::INFINITY, f64::NEG_INFINITY]);
         assert_eq!(signed_t_z(&[1.0], 0.0), Err(NeuroError::InvalidParams));
         assert_eq!(signed_t_z(&[f64::NAN], 5.0), Err(NeuroError::NonFiniteStat));
-    }
-
-    #[test]
-    fn top_k_of_a_1_by_1_matrix_is_one() {
-        let g = Mat::from_fn(1, 1, |_, _| 3.0);
-        assert_eq!(top_k(&g, 1).unwrap()[(0, 0)], 1.0);
     }
 }

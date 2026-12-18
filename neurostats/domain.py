@@ -43,7 +43,7 @@ class Domain:
 
     @classmethod
     def from_csr(cls, indptr, indices) -> "Domain":
-        """Caller-built CSR adjacency; symmetry is the caller's precondition."""
+        """Caller-built CSR adjacency: symmetric, no self-loops or repeated neighbours, or ``ValueError``."""
         return cls(_core.Domain.from_csr(*_arrays.csr(indptr, indices)), None, None)
 
     @classmethod

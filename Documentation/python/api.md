@@ -581,9 +581,7 @@ once and reuse it across statistic maps and inferences.
 - `Domain.from_volume(shape, conn=6)` — `shape` is a 3-tuple. Builds adjacency over
   every voxel of a full volume (no mask). Same `conn` rule. Sets `shape` and an
   all-`True` `mask`.
-- `Domain.from_csr(indptr, indices)` — a caller-built CSR adjacency; symmetry is the
-  caller's precondition. `shape` and `mask` are `None`, so only the 1-D node-vector
-  form of `tfce` applies.
+- `Domain.from_csr(indptr, indices)` — a caller-built CSR adjacency. It must be symmetric, without self-loops or a repeated neighbour in a row; otherwise `ValueError`. `shape` and `mask` are `None`, so only the 1-D node-vector form of `tfce` applies.
 - `Domain.from_adjacency(adj, n=None)` — any object with `.tocoo()` (for example a
   scipy sparse matrix). Symmetrised, self-loops dropped, duplicate edges merged,
   explicitly stored zeros are not edges. `n` defaults to the matrix's own size (it

@@ -2,7 +2,8 @@
 //!   G1 — union-find `tfce` ≈ `tfce_naive`, all four weightings (internal, no oracle)
 //!   G2 — `tfce_naive` ≈ MNE 1.12.1 golden (`MneStep`)
 //!   G3 — `tfce` ≈ MNE golden (`MneStep`)
-//!   G4 — `tfce_naive` ≈ independent NumPy Smith–Nichols transcription (`SmithNichols`)
+//!   G4 — `tfce_naive` ≈ our own NumPy Smith–Nichols transcription (`SmithNichols`;
+//!        separate code from neurostats, but not an outside reference)
 //!   G4 (tool) — `Fsl` ≈ FSL `fslmaths -tfce`, `Palm` ≈ PALM `palm_tfce` (rel 1e-6)
 //!   G11 — `Exact` is the limit of `SmithNichols` as `step → 0`
 //!   G13 — `tfce_tail_into` ≈ `tfce_naive` for the three tails; nilearn hand case

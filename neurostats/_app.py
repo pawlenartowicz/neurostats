@@ -289,7 +289,6 @@ class _Handler(_assets.Handler):
         self.end_headers()
 
     def api(self, method: str, path: str) -> None:
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         token = self.headers.get("X-Token", "").encode()
         if not secrets.compare_digest(token, self.app.token.encode()):
             return self.send_error(403)
@@ -298,6 +297,7 @@ class _Handler(_assets.Handler):
             return self.results()
         route = getattr(self.app, f"{method}_{path.removeprefix('/api/')}", None)
         try:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             if route is None:
                 raise _Refused(404, "no such route")
             status, data = 200, json.dumps(route(json.loads(body or b"{}")) or {})
