@@ -16,6 +16,8 @@
 //!        geometry is refused
 //!   B5 — degenerate inputs: equal row means, a constant voxel, a sphere of
 //!        one voxel, failed draws, refused arguments
+//!   B6 — `cancel` stops either set-up at any of its calls, and changes no
+//!        bit when it never says stop
 mod common;
 
 use common::assert_map_close;
@@ -549,4 +551,54 @@ fn searchlight_refuses_bad_arguments() {
             got: fx.v
         })
     );
+}
+
+/// B6: the calls of `cancel` during a set-up are counted, then the set-up is
+/// stopped at its first call, one in the middle and its last.
+#[test]
+fn cancel_stops_the_setup_and_never_changes_one() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fx = load();
+    let (dom, store) = setup(&fx, &fx.y);
+    let lay = layout(&fx, fx.searchlight[0].radius_mm, fx.searchlight[0].stride);
+    let (means, scale) = row_stats(&fx.y, fx.n, fx.v);
+    let opts = |tail| PermOpts::new(None, tail, 5, 40);
+    let patterns = |opts: &PermOpts<'_>| {
+        PermProblem::bca_patterns(&dom, &store, &means, scale, &fx.x, fx.lam, opts)
+            .map(|p| (run(&p), Vec::new()))
+    };
+    let local = |opts: &PermOpts<'_>| {
+        PermProblem::bca_searchlight(&lay, &store, &means, scale, &fx.x, 3, opts)
+            .map(|p| (run(&p), p.local_z().to_vec()))
+    };
+    type Built<'a> = &'a dyn Fn(&PermOpts<'_>) -> Result<(Inference, Vec<f64>), NeuroError>;
+    let batches = 40usize.div_ceil(opts(Tail::Positive).batch);
+    // Shared patterns go over the tiles of 256 nodes twice.
+    let cases: [(Built<'_>, Tail, usize); 2] = [
+        (&patterns, Tail::TwoSided, 2 * fx.v.div_ceil(256)),
+        (&local, Tail::Positive, lay.centres().len()),
+    ];
+    for (build, tail, in_setup) in cases {
+        assert!(in_setup > 2);
+        let calls = AtomicUsize::new(0);
+        let never = || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            false
+        };
+        let mut o = opts(tail);
+        let plain = build(&o).unwrap();
+        o.cancel = Some(&never);
+        assert_eq!(build(&o).unwrap(), plain);
+        assert_eq!(calls.load(Ordering::Relaxed), in_setup + batches);
+
+        for at in [1, in_setup / 2 + 1, in_setup] {
+            let calls = AtomicUsize::new(0);
+            let stop = || calls.fetch_add(1, Ordering::Relaxed) + 1 >= at;
+            let mut o = opts(tail);
+            o.cancel = Some(&stop);
+            assert_eq!(build(&o).unwrap_err(), NeuroError::Cancelled);
+            assert_eq!(calls.load(Ordering::Relaxed), at);
+        }
+    }
 }

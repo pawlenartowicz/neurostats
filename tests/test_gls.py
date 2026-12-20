@@ -110,6 +110,15 @@ def test_gls_tfce_off():
             call(seed=3, n_perm=90, extend=stored)
 
 
+@pytest.mark.parametrize("kernel", ["gls", "ridge"])
+def test_every_n_jobs_gives_the_same_bits(kernel):
+    dom, y, x, conf = make()
+    fit = getattr(ns.Volume(y, dom), kernel)(ns.Behavior(x, confounds=conf))
+    one = fit.tfce(n_perm=101, n_jobs=1)
+    for n_jobs in (2, 3):
+        assert_same(one, fit.tfce(n_perm=101, n_jobs=n_jobs))
+
+
 def test_gls_shares_draws_with_glm():
     dom, y, x, conf = make()
     vol = ns.Volume(y, dom)

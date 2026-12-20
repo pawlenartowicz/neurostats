@@ -1,9 +1,11 @@
 """The app without a browser: the process that runs the parts, the API of the
 server, and what the popups ask."""
 
+import gzip
 import http.client
 import io
 import json
+import mimetypes
 import os
 import re
 import subprocess
@@ -11,13 +13,15 @@ import sys
 import threading
 import time
 import zipfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import neurostats as ns
-from neurostats import _popups
-from neurostats._runner import Busy, Runner
+from neurostats import _app, _popups, _progress, view
+from neurostats._api import Api, Refused
+from neurostats._runner import Busy, ChildRunner, DirectRunner
 
 nib = pytest.importorskip("nibabel")
 
@@ -38,8 +42,9 @@ IMAGES = _popups.Images()
 LONG = "res = brain.glm(behavior).tfce(n_perm=1000000)"
 
 
+@pytest.mark.parametrize("n_jobs", [1, 2])
 @pytest.mark.parametrize("scores", [1, 2, "bca"])
-def test_stop_interrupts_the_draws(scores):
+def test_stop_interrupts_the_draws(scores, n_jobs):
     code = f"""
 import _thread, threading, time
 import nibabel as nib, numpy as np, neurostats as ns
@@ -53,10 +58,10 @@ def stop():
     at = time.monotonic()
     _thread.interrupt_main()
 if {scores!r} == "bca":
-    run = lambda: vol.bca(beh, n_perm=100000)
+    run = lambda: vol.bca(beh, n_perm=100000, n_jobs={n_jobs})
 else:
     fit = vol.glm(beh)
-    run = lambda: fit.tfce(n_perm=100000)
+    run = lambda: fit.tfce(n_perm=100000, n_jobs={n_jobs})
 threading.Thread(target=stop).start()
 try:
     run()
@@ -76,11 +81,24 @@ except KeyboardInterrupt:
 # --- the runner ---------------------------------------------------------------
 
 
-@pytest.fixture
-def runner(tmp_path):
-    r = Runner(tmp_path)
-    yield r
-    r.close()
+ADVICE = "Take fewer subjects."
+
+
+@pytest.fixture(params=["child", "direct"])
+def runner(request, tmp_path, monkeypatch):
+    if request.param == "child":
+        r = ChildRunner(tmp_path, advice=ADVICE)
+        yield r
+        r.close()
+    else:
+        # A direct runner replaces both in this process; they come back after the test.
+        monkeypatch.setattr(view, "_in_app", None)
+        monkeypatch.setattr(_progress, "make", None)
+        yield DirectRunner(tmp_path, lambda state: None, advice=ADVICE)
+
+
+# What needs a process of its own: to die, and to be stopped from another thread.
+in_a_child = pytest.mark.parametrize("runner", ["child"], indirect=True)
 
 
 def run(r, part, code):
@@ -181,6 +199,7 @@ def in_thread(r, part, code):
     return t
 
 
+@in_a_child
 def test_stop_keeps_brain_and_old_res(loaded):
     before = loaded.parts[4]["facts"]
     t = in_thread(loaded, 4, LONG)
@@ -196,46 +215,158 @@ def test_stop_keeps_brain_and_old_res(loaded):
     assert run(loaded, 5, "print(res)")["output"].strip() == before.strip()
 
 
+@in_a_child
 def test_a_dead_child_is_reported_and_replaced(loaded):
     state = run(loaded, 5, "import os; os._exit(7)")
-    assert "exit code 7" in state["failed"]
+    assert state["failed"] == f"Python stopped (exit code 7), and everything in memory is gone. {ADVICE}"
     assert ran(loaded) == [False] * 6
     assert run(loaded, 0, MINE)["failed"] is None
 
 
+@pytest.mark.parametrize("code, advised", [
+    ("np.empty(2**50)", "data type float64"),
+    ("np.empty((2**50, 2**10))", "maximum possible size"),
+    # As a panic of the Rust core arrives, which needs an allocation over the limit of a 32-bit build.
+    ("class PanicException(BaseException): pass\nraise PanicException('capacity overflow')", "capacity overflow"),
+    ("np.empty(-1)", None),
+])
+def test_too_little_memory_gives_the_advice(runner, code, advised):
+    failed = run(runner, 0, code)["failed"]
+    # One line holds both: a step of the page shows the last line only.
+    last = failed.splitlines()[-1]
+    assert failed.startswith("Traceback") and (ADVICE in failed) == (advised is not None)
+    assert advised is None or last.endswith(f"{advised}. {ADVICE}")
+
+
+def test_direct_runner_passes_on_every_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(view, "_in_app", None)
+    monkeypatch.setattr(_progress, "make", None)
+    states = []
+    r = DirectRunner(tmp_path, states.append, advice=ADVICE)
+    run(r, 0, "from neurostats import _progress\nwith _progress.bar(4, 'b') as show: show(1)")
+    assert [(s["running"], s["parts"][0]["progress"]) for s in states] == [(0, None), (0, 0.25), (None, None)]
+    assert states[-1] == r.state()
+
+
+def test_a_replaced_file_and_a_hint(tmp_path, monkeypatch):
+    monkeypatch.setattr(view, "_in_app", None)
+    monkeypatch.setattr(_progress, "make", None)
+    r = DirectRunner(tmp_path, lambda state: None, advice=ADVICE,
+                     hint=lambda exc: "Choose it." if isinstance(exc, OSError) else "")
+    named, other = 'x = \'a "b"\'', "behavior = ns.Behavior(np.arange(9.0), ids=None)"
+    written = BRAIN + '  # "a \\"b\\""'
+    for part, code in enumerate([MINE + named, written, other]):
+        assert run(r, part, code)["failed"] is None
+    r.outdate('a "b"')
+    assert [p["ran"] == code for p, code in zip(r.parts, [MINE + named, written, other])] == [False, False, True]
+    assert run(r, 3, "brain.y.shape[0]")["output"] == "24\n"
+    assert run(r, 0, MINE)["failed"] is None and run(r, 0, "1 / 0")["failed"].endswith("by zero")
+    failed = run(r, 2, "open('c')")["failed"]
+    assert failed.startswith("Traceback") and failed.endswith("directory: 'c'. Choose it.")
+    assert r.outdate("b")["parts"][2]["failed"] == failed
+    assert r.outdate("c")["parts"][2]["failed"] is None
+
+
+# --- the requests of both apps -------------------------------------------------
+
+
+def test_stop_at_the_edges_of_the_code_of_a_part(tmp_path, monkeypatch):
+    """A ``KeyboardInterrupt`` that comes just before the code or just after
+    it still ends in a state without a running part."""
+    monkeypatch.setattr(view, "_in_app", None)
+    monkeypatch.setattr(_progress, "make", None)
+    states, at = [], None
+
+    def stoppable(on):
+        if on is at:
+            raise KeyboardInterrupt
+
+    r = DirectRunner(tmp_path, states.append, advice=ADVICE, stoppable=stoppable)
+    for at in (True, False):
+        r.run(0, "x = 1", "")
+        assert r.whole and states[-1]["running"] is None and states[-1]["parts"][0]["failed"] == "Stopped"
+    at = None
+    assert r.run(0, "x = 1", "")["parts"][0]["failed"] is None
+
+
+def test_direct_runner_knows_when_its_own_code_failed(tmp_path, monkeypatch):
+    monkeypatch.setattr(view, "_in_app", None)
+    monkeypatch.setattr(_progress, "make", None)
+    r = DirectRunner(tmp_path, lambda state: None, advice=ADVICE)
+    r.run(0, "1 / 0", "")
+    with pytest.raises(RuntimeError):
+        r.export()
+    assert r.whole
+    # As with the memory full: after the code of the part, and in the reply.
+    for name in ("settle", "reply"):
+        with monkeypatch.context() as m:
+            m.setattr(r._work, name, None)
+            with pytest.raises((RuntimeError, TypeError)):
+                r.run(0, "x = 1", "")
+            assert not r.whole
+
+
+def test_requests(runner):
+    api = Api(runner)
+    body = {"part": 0, "code": "x = 1", "imports": IMPORTS}
+    assert api.handle("POST", "run", body)["parts"][0]["ran"] == "x = 1"
+    state = api.handle("GET", "state", {})
+    assert state["running"] is None and state["version"] == ns.__version__ and state["cwd"] == os.getcwd()
+    with pytest.raises(Refused) as e:
+        api.handle("GET", "results.zip", {})
+    assert (e.value.status, str(e.value)) == (400, "KeyError: 'res'")
+    assert api.handle("POST", "clear", {"part": 0})["parts"][0]["ran"] is None
+    # The routes of a server, and names that are not routes.
+    for method, path in (("POST", "stop"), ("POST", "list"), ("GET", "run"), ("GET", ""), ("GET", "view")):
+        with pytest.raises(Refused) as e:
+            api.handle(method, path, {})
+        assert e.value.status == 404
+
+
+def test_view_gives_only_what_the_latest_view_names(runner, tmp_path):
+    def refused(name):
+        with pytest.raises(Refused) as e:
+            api.handle("GET", f"view/{name}", {})
+        return e.value.status == 404
+
+    api = Api(runner)
+    assert refused("view.json")
+    brain = "import nibabel as nib\nbrain = ns.Volume(y, nib.Nifti1Image(m.astype(np.uint8), np.eye(4)))"
+    for part, code in ((0, MINE), (1, brain), (2, BEHAVIOR), (4, FWE), (5, "res.view(background=y[0])")):
+        assert run(runner, part, code)["failed"] is None
+    (folder,) = tmp_path.glob("view-*")
+    described = json.loads(api.handle("GET", "view/view.json", {}).read_text())
+    names = [described["background"]["file"], *(m["file"] for m in described["maps"])]
+    for name in names:
+        assert api.handle("GET", f"view/{name}", {}) == folder / name and (folder / name).is_file()
+
+    (tmp_path / "secret").write_text("secret")
+    (folder / "other.nii.gz").write_text("not in view.json")
+    (folder / "link").symlink_to(tmp_path / "secret")
+    for name in ("", ".", "..", "../secret", "%2e%2e/secret", "..%2fsecret", "link", "other.nii.gz",
+                 str(tmp_path / "secret"), f"../{folder.name}/stat.nii.gz", "./stat.nii.gz", "stat.nii.gz/",
+                 "/stat.nii.gz"):
+        assert refused(name), name
+
+    # Not what the view wrote: names changed by user code, a file that is gone, a broken description.
+    (folder / "folder").mkdir()
+    changed = ["../secret", str(tmp_path / "secret"), "link", "folder", ".", "", "gone.nii.gz"]
+    (folder / "view.json").write_text(json.dumps({"maps": [{"file": f} for f in changed]}))
+    for name in changed:
+        assert refused(name), name
+    for text in ("[]", "{}", '{"maps": [{}]}', '{"maps": 1}', "null", "{",
+                 '{"maps": [], "background": "stat.nii.gz"}'):
+        (folder / "view.json").write_text(text)
+        assert refused("stat.nii.gz") and refused("view.json"), text
+
+    # A new view takes the place of this one; without a background it names none.
+    run(runner, 5, "res.view()")
+    assert api.handle("GET", "view/stat.nii.gz", {}).parent != folder and refused("background.nii.gz")
+    runner.clear(5)
+    assert refused("view.json") and refused("stat.nii.gz")
+
+
 # --- the code of the popups ---------------------------------------------------
-
-
-@pytest.mark.parametrize("part, settings", [
-    (1, {"root": "/data/a b", "pattern": "**/sub-<id>_gm", "mean_above": 0.2}),
-    (1, {"root": """it's "here"\\n""", "pattern": "<id>", "mask": "~/m'ask.nii"}),
-    (2, {"path": "t.csv", "id": "id", "score": "the score", "confounds": ["age", 'se"x']}),
-    (2, {"path": "t.csv", "id": "id", "score": "x", "confounds": []}),
-    (4, {"method": "glm", "correction": "tfce", "n_perm": 5000, "seed": 2809}),
-    (4, {"method": "glm", "correction": "fdr"}),
-    (4, {"method": "mean_test", "n_perm": 100, "seed": 1}),
-    (4, {"method": "bca", "radius_mm": 6.0, "n_perm": 100, "seed": 1}),
-    (4, {"method": "bca", "n_perm": 100}),
-    (4, {"method": "glm", "correction": "fwe"}),
-    (4, {"method": "glm", "correction": "tfce", "mean_as_confound": True, "n_perm": 100}),
-    (4, {"method": "glm", "correction": "fdr", "mean_as_confound": True}),
-])
-def test_settings_to_code_and_back(part, settings):
-    assert _popups.parse(part, _popups.code_for(part, settings)) == settings
-
-
-@pytest.mark.parametrize("part, code", [
-    (1, "brain = load(x)"), (1, "brain = ("), (1, "x = 1\nbrain = ns.files.volume('a', '<id>', mean_above=0.2)"),
-    (1, "brain = ns.files.volume('a', '<id>', mean_above=0.2, conn=6)"), (2, "behavior = ns.Behavior(x)"),
-    (2, "behavior = ns.files.behavior('t.csv', id='id', score='x', confounds='age')"),
-    (4, "res = brain.glm(behavior).tfce(n_perm=n)"), (4, "res = brain.glm(behavior).tfce(workers=2)"), (4, "res"),
-])
-def test_other_code_is_custom(part, code):
-    assert _popups.parse(part, code) == {"custom": True}
-
-
-def test_no_code_has_no_settings():
-    assert _popups.parse(1, "\n") == {}
 
 
 @pytest.fixture(scope="module")
@@ -350,9 +481,9 @@ def test_listing_with_a_link_that_may_not_be_followed(tmp_path):
 
 def popup_code(study):
     return {
-        1: _popups.code_for(1, {"root": str(study), "pattern": "sub-<id>/gm", "mean_above": 0.5}),
-        2: _popups.code_for(2, {"path": str(study / "table.csv"), "id": "id", "score": "score", "confounds": ["age"]}),
-        4: _popups.code_for(4, {"method": "glm", "correction": "tfce", "n_perm": 200, "seed": 2809}),
+        1: f'brain = ns.files.volume(\n    "{study}",\n    "sub-<id>/gm",\n    mean_above=0.5,\n)',
+        2: f'behavior = ns.files.behavior(\n    "{study / "table.csv"}",\n    id="id",\n    score="score",\n    confounds=["age"],\n)',
+        4: "res = brain.glm(behavior).tfce(\n    n_perm=200,\n    seed=2809,\n)",
     }
 
 
@@ -408,6 +539,21 @@ def test_request_without_token_is_refused(server):
     assert server.state()["parts"][0]["ran"] == before
 
 
+def test_file_deleted_before_it_is_sent_is_404(tmp_path):
+    # A new view deletes the files of the last one, also between the answer of `handle` and the reading.
+    class Handler(_app._Handler):
+        app = SimpleNamespace(token="t", contact=0, handle=lambda *request: tmp_path / "stat.nii.gz")
+        headers, rfile = {"X-Token": "t"}, io.BytesIO()
+
+        def __init__(self):
+            self.api("GET", "/api/view/stat.nii.gz")
+
+        def answer(self, *sent):
+            self.sent = sent
+
+    assert Handler().sent == (404, "application/json", b'{"error": "not a file of the view"}')
+
+
 def test_wrong_host_is_refused(server):
     for path in ("/", "/api/state"):
         assert server.ask("GET", path, Host=f"evil.example:{server.port}")[0] == 403
@@ -427,10 +573,18 @@ def test_body_is_not_read_before_the_token(server):
 
 def test_files_of_the_page_and_the_viewer(server):
     assert server.ask("GET", "/?token=x") == (200, b"web")
-    assert server.ask("GET", "/viewer/index.html?data=..") == (200, b"viewer")
+    assert server.ask("GET", "/viewer/?data=..") == (200, b"viewer")
     for path in ("/../secret.txt", "/viewer/../../secret.txt", "/%2e%2e/secret.txt", "/data/../secret.txt",
                  "/data/abc/view.json", "/api/nothing", "/api/script"):
         assert server.ask("GET", path)[0] == 404, path
+
+
+def test_json_has_its_type_on_every_system(monkeypatch):
+    # Python 3.13 and newer ask the second one.
+    for name in ("guess_type", "guess_file_type"):
+        monkeypatch.setattr(mimetypes, name, lambda *a, **k: (None, None), raising=False)
+    handler = _app._Handler.__new__(_app._Handler)
+    assert handler.guess_type("view.json") == "application/json"
 
 
 def test_popup_code_runs_like_plain_python(server, study):
@@ -441,10 +595,18 @@ def test_popup_code_runs_like_plain_python(server, study):
     beh = ns.files.behavior(study / "table.csv", id="id", score="score", confounds=["age"])
     res = vol.glm(beh).tfce(n_perm=200, seed=2809)
 
-    # A view goes into a folder of its own, which the server serves.
+    # The maps of a view, only with the token.
     view = server.run(5, "res.view(background=brain.background_map)")["view"]
-    status, body = server.ask("GET", f"/data/{view}/view.json", **{"X-Token": ""})
-    assert status == 200 and json.loads(body)["background"] == "background.nii.gz"
+    status, body = server.ask("GET", "/api/view/view.json")
+    assert status == 200 and json.loads(body)["background"] == {"file": "background.nii.gz"}
+    status, body = server.ask("GET", "/api/view/stat.nii.gz")
+    mask = np.asarray(vol.origin.dataobj).astype(bool)
+    stat = np.asarray(nib.Nifti1Image.from_bytes(gzip.decompress(body)).dataobj)
+    assert status == 200 and np.array_equal(stat[mask], res.stat.astype(np.float32))
+    assert server.ask("GET", f"/data/{view}/view.json")[0] == 404
+    assert server.ask("GET", "/api/view/view.json", **{"X-Token": ""})[0] == 403
+    for name in ("", "../results.zip", "%2e%2e/results.zip", "..%2fresults.zip", "/etc/hostname", "%2fetc%2fhostname"):
+        assert server.ask("GET", f"/api/view/{name}")[0] == 404, name
 
     status, body = server.ask("GET", "/api/results.zip")
     assert status == 200
@@ -478,17 +640,11 @@ def test_second_run_while_running_is_409_and_stop_gets_through(server):
 
 
 def test_popup_routes(server, study):
-    status, body = server.ask("POST", "/api/code", {"part": 4, "settings": {"method": "glm", "correction": "fdr"}})
-    assert json.loads(body) == {"code": "res = brain.glm(behavior).fdr()"}
-    assert json.loads(server.ask("POST", "/api/parse", {"part": 4, "code": "x"})[1]) == {"custom": True}
     assert json.loads(server.ask("POST", "/api/find", {"root": str(study), "pattern": "sub-<id>/gm"})[1])["n"] == 10
     status, body = server.ask("POST", "/api/table", {"path": str(study / "none.csv")})
     assert status == 400 and "none.csv" in json.loads(body)["error"]
-    # An error of any kind is an answer: here settings that JSON cannot hold.
-    status, body = server.ask("POST", "/api/parse", {"part": 4, "code": "res = brain.glm(behavior).fwe(n_perm=b'x')"})
-    assert status == 400 and json.loads(body)["error"]
-    # The type stays with the message: a bare `'part'` says nothing.
-    status, body = server.ask("POST", "/api/code", {})
+    # An error of any kind is an answer; the type stays with the message: a bare `'root'` says nothing.
+    status, body = server.ask("POST", "/api/find", {})
     assert status == 400 and json.loads(body)["error"].startswith("KeyError: ")
 
 

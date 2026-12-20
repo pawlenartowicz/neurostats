@@ -1,21 +1,32 @@
-// The page of the app. The server keeps, for each part, the code that made
-// what is in memory (`now.parts`); the page keeps the code as it stands (`P`),
-// and the colour of a part comes from both.
+// The page of the app. Python, behind a server or in a worker, keeps for each
+// part the code that made what is in memory (`now.parts`); the page keeps the code
+// as it stands (`P`), and the colour of a part comes from both.
+
+import { codeFor, readCode } from './code.js'
 
 const $ = q => document.querySelector(q)
 const E = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 
-// From the link; the session keeps them for a reload and for the way back.
+// The site, where Python runs in a worker of the page (python.js), and not the
+// page of a local server.
+const web = document.documentElement.dataset.mode === 'web'
+
+// From the link; the session keeps them for a reload and for the way back. A
+// link replaces them all: an app can get the port of an earlier one.
 const query = new URLSearchParams(location.search)
 const kept = name => {
-  const v = query.get(name) ?? sessionStorage.getItem(name)
-  if (v !== null) sessionStorage.setItem(name, v)
+  // The site has no server, whatever a link to it says.
+  if (web) return null
+  const v = query.has('token') ? query.get(name) : sessionStorage.getItem(name)
+  if (v === null) sessionStorage.removeItem(name)
+  else sessionStorage.setItem(name, v)
   return v
 }
 const token = kept('token') ?? '', banner = kept('banner'), back = kept('back')
 // The token stays out of the address bar and the history.
 history.replaceState(null, '', location.pathname)
+// The app on this computer, when this page is of an app on a server.
 const home = back?.startsWith('http://127.0.0.1:') ? new URL(back).origin + '/' : null
 
 const P = [
@@ -26,24 +37,61 @@ const P = [
   { name: 'Analysis', uses: [0, 1, 2], popup: analysisPopup, ask: 'Choose analysis', hint: 'What to test, and how' },
   { name: 'Visualise', uses: [1, 4], hint: 'Maps of the result', code: 'res.view(background=brain.background_map)' },
 ]
-for (const p of P) Object.assign(p, { code: p.code ?? '', settings: new Map([['', {}]]) })
+for (const p of P) Object.assign(p, { code: p.code ?? '' })
 const ALWAYS = ['import numpy as np', 'import neurostats as ns']
-const COMMON = ['nibabel as nib', 'scipy', 'pandas as pd', 'polars as pl', 'nilearn', 'matplotlib.pyplot as plt']
+// The site has these as files, which site/build.js puts there (change together), and
+// nothing else can be installed there. nilearn is not among them.
+const COMMON = ['nibabel as nib', 'scipy', 'pandas as pd', 'polars as pl', 'nilearn', 'matplotlib.pyplot as plt', 'sklearn'].filter(l => !web || l !== 'nilearn')
 let libraries = []
 const importsCode = () => [...ALWAYS, ...libraries.map(l => `import ${l}`)].join('\n')
 
-// --- the server ---------------------------------------------------------------
+// --- requests -----------------------------------------------------------------
 
-let now = { parts: P.map(() => ({ ran: null, failed: null, tried: null, stale: false, facts: null, output: '', view: null, restored: false })), running: null, version: '' }
+const nothing = () => P.map(() => ({ ran: null, failed: null, tried: null, stale: false, facts: null, output: '', view: null, restored: false }))
+let now = { parts: nothing(), running: null, version: '' }
 // The part whose run request is open, and the number of answers taken so far.
 let pending = null, taken = 0
 
 class Gone extends Error {}
 
+// The site only: what the load of Python has come to, null once it is ready, and
+// what tries a failed load again.
+let starting = web ? 'Python is loading' : null, again = null
+function told(line, retry = null) {
+  starting = line
+  again = retry
+  say('lost', again ? waits() : '')
+  // Python may have ended, and nobody has asked for the state of the new one.
+  if (line) now = { ...now, parts: nothing() }
+  else refresh()
+  draw()
+}
+// What a request to Python waits for, as HTML; empty for nothing. The server of a
+// local app answers while a part runs.
+const waits = () => starting ? E(starting) + (again ? ' <button class="b" type="button" data-again>Try again</button>' : '')
+  : web && now.running !== null ? 'Waits for the run to end' : ''
+document.addEventListener('click', e => { if (e.target.closest('[data-again]')) again?.() })
+// A new address each time: a browser may keep the failure of an import.
+const startPython = (n = 0) => import(`./python.js${n ? `?${n}` : ''}`).then(m => m.startPython(told, text => say('note', E(text)))).catch(() => new Promise(done => {
+  told('Python could not be loaded', () => { told('Python is loading'); done(startPython(n + 1)) })
+}))
+const python = web && startPython()
+// The files that Python has, by name.
+let given = new Map()
+if (web) python.then(p => { given = p.chosen })
+
+// Sends a request and gives its answer as { status, data }: `data` is a Blob for
+// a file, else what the JSON holds, which is { error } for a request that failed.
+// Throws when no answer comes.
+const send = web ? async (...request) => (await python).send(...request) : async (method, path, body) => {
+  const r = await fetch(`api/${path}`, { method, headers: { 'X-Token': token }, body: body && JSON.stringify(body) })
+  return { status: r.status, data: await (r.headers.get('Content-Type') === 'application/json' ? r.json() : r.blob()) }
+}
+
 async function api(method, path, body) {
   let r
   try {
-    r = await fetch(`api/${path}`, { method, headers: { 'X-Token': token }, body: body && JSON.stringify(body) })
+    r = await send(method, path, body)
   } catch {
     lost()
     throw new Gone()
@@ -52,10 +100,8 @@ async function api(method, path, body) {
     say('lost', home ? `The app on the server was restarted. <a href="${E(home)}">Back to the app on this computer</a>` : 'This page does not belong to the app that runs now. Open the link that the app printed.')
     throw new Gone()
   }
-  if (path === 'results.zip' && r.ok) return r.blob()
-  const answer = await r.json()
-  if (!r.ok) throw Object.assign(new Error(answer.error), { status: r.status })
-  return answer
+  if (r.status !== 200) throw new Error(r.data.error)
+  return r.data
 }
 const post = (path, body = {}) => api('POST', path, body)
 
@@ -70,6 +116,8 @@ async function refresh() {
   const before = taken, state = await api('GET', 'state')
   // An answer that came in the meantime is newer than this one.
   if (before === taken) take(state)
+  // Another page may have started a run.
+  follow()
 }
 
 // While a part runs, also one started before a reload, its state is asked for again.
@@ -92,11 +140,11 @@ let losing = null
 const lost = () => losing ??= (async () => {
   for (let first = true; ; first = false) {
     try {
-      const r = await fetch('api/state', { headers: { 'X-Token': token } })
+      const { status, data } = await send('GET', 'state')
       losing = null
-      if (r.ok) {
+      if (status === 200) {
         say('lost', '')
-        take(await r.json())
+        take(data)
         follow()
       } else {
         refresh().catch(() => {})
@@ -132,7 +180,7 @@ const absent = i => ['grey', 'red'].includes(colour(i))
 const need = i => [...new Set(uses(i).filter(absent).flatMap(j => [...need(j), j]))].sort()
 const changed = i => [...new Set([i, ...need(i)].flatMap(uses))].filter(j => colour(j) === 'yellow').sort()
 const ready = i => Boolean(P[i].code.trim()) && need(i).every(j => P[j].code.trim()) && !(i === 5 && noMap())
-const noMap = () => P[4].settings.get(P[4].code)?.method === 'mean_test'
+const noMap = () => readCode(4, P[4].code).method === 'mean_test'
 const list = parts => parts.map(j => P[j].name.toLowerCase()).join(' and ')
 
 // Undo points: the codes a Done or a run has set.
@@ -142,8 +190,33 @@ function point(p) {
   p.at++
 }
 
+// The site only: the end of the last choice of files, null when Python has them all.
+let choosing = null
+// Waits for the chosen files before part i runs: until Python has them, the state
+// does not say which parts they make out of date. The part counts as running
+// meanwhile, so that no other starts. While Python still loads nothing is in
+// memory, and the run waits behind the files anyway.
+async function filesThere(i) {
+  while (choosing && !starting && !stopped) {
+    pending = i
+    now = { ...now, running: i }
+    draw()
+    await Promise.race([choosing, new Promise(done => { wake = done })])
+    pending = null
+    now = { ...now, running: null }
+    draw()
+  }
+}
+
+// Whether Stop was pressed since the last click on Run: no further part starts then.
+// `wake` ends the wait for the files.
+let stopped = false, wake = () => {}
+
 async function run(i) {
   if (now.running !== null) return
+  stopped = false
+  await filesThere(i)
+  if (stopped) return
   let old = false
   const yellow = changed(i)
   if (yellow.length) {
@@ -152,12 +225,14 @@ async function run(i) {
     old = answer === 'old'
   }
   for (;;) {
+    await filesThere(i)
+    if (stopped) return
     // Looked up again each time: a run can clear a part or make it out of date.
     const [next] = [...need(i), ...(old ? [] : changed(i))].sort()
     if (next === undefined) break
     if (!await runOne(next)) return
   }
-  if (await runOne(i) && i === 5) show(true)
+  if (await runOne(i) && i === 5 && !stopped) await show(true)
 }
 
 // Runs one part and returns whether it succeeded.
@@ -207,26 +282,27 @@ const METHOD = { glm: 'GLM / OLS', bca: 'BCA', mean_test: 'Brain mean' }, CORREC
 
 // What the code of a part chooses, in words; `null` for nothing chosen.
 function chosen(i) {
-  const p = P[i], s = p.settings.get(p.code)
+  const p = P[i]
   if (!p.popup || !p.code.trim()) return null
-  if (!s) { ask(i); return '' }
+  const s = readCode(i, p.code)
   if (s.custom) return 'Custom code'
   if (i === 1) return `${s.pattern} in ${s.root}`
   if (i === 2) return `${s.score}${s.confounds.length ? ` with ${s.confounds.join(', ')}` : ''}, from ${s.path}`
   return s.method === 'glm' ? `${METHOD.glm}, ${CORRECTION[s.correction]}` : METHOD[s.method]
 }
-// The settings in a code are read by Python, once typing pauses.
-const timers = []
-function ask(i) {
-  clearTimeout(timers[i])
-  timers[i] = setTimeout(async () => {
-    const p = P[i], code = p.code
-    if (p.settings.has(code)) return
-    p.settings.set(code, await post('parse', { part: i, code }))
-    draw()
-  }, 300)
+// The site only: the files in the code of a popup that were not chosen on this page, as
+// after a reload. Of a path below a folder it is the folder.
+// shortcut: a folder that the user's own code made counts as not chosen; ask Python if it matters.
+function missing(i) {
+  if (!web) return ''
+  const { root, mask, path } = readCode(i, P[i].code), names = new Map()
+  for (const [written, kind] of [[root, 'folder'], [mask, 'file'], [path, 'file']]) {
+    if (typeof written !== 'string') continue
+    const p = written.replace(/^(\.\/+)+/, ''), name = p.startsWith('/') ? p : p.split('/')[0]
+    if (name && name !== '.' && !given.has(name)) names.set(name, name === p ? kind : 'folder')
+  }
+  return [...names].map(([name, kind]) => `the ${kind} \`${name}\``).join(' and ')
 }
-
 const lastLine = s => s.trim().split('\n').pop()
 // The result of a part in one line.
 function fact(i) {
@@ -237,11 +313,14 @@ function fact(i) {
 }
 function line(i, c) {
   const p = P[i], s = now.parts[i], what = chosen(i)
-  if (now.running === i) return 'Running …'
+  if (now.running === i) return starting ?? (choosing ? 'Getting the files …' : 'Running …')
   if (i === 5 && noMap()) return 'No map for this analysis'
+  if (i === 5 && loading) return 'Loading the maps …'
   if (c === 'red') return lastLine(s.failed)
+  const files = missing(i)
+  if (c === 'grey' && files) return `Choose ${files}${p.code === p.restored ? ' again' : ''}`
   const parts = [what]
-  if (c === 'yellow') parts.push(i === 4 && s.failed !== null && s.tried === p.code ? `${lastLine(s.failed)}. The result in memory is from the run before` : s.stale && s.ran === p.code ? 'My code has changed since it ran' : 'Changed since it ran')
+  if (c === 'yellow') parts.push(i === 4 && s.failed !== null && s.tried === p.code ? `${lastLine(s.failed).replace(/\.$/, '')}. The result in memory is from the run before` : s.stale && s.ran === p.code ? 'My code has changed since it ran' : 'Changed since it ran')
   if (c === 'green') parts.push(fact(i))
   return parts.filter(Boolean).join('. ') || p.hint
 }
@@ -250,7 +329,8 @@ function line(i, c) {
 let from = 'ui'
 function bar(i) {
   const x = now.parts[i].progress
-  return x == null ? null : `<span class="bar"><progress max="1" value="${x}"></progress>${Math.round(100 * x)}%</span>`
+  if (starting) return `<span>${E(starting)}</span>`
+  return x == null ? null : `<span class="bar"><progress max="1" value="${E(x)}"></progress>${Math.round(100 * x)}%</span>`
 }
 
 function tools(i) {
@@ -261,11 +341,15 @@ function tools(i) {
   return t.map(a => `<button class="q" data-a="${a}" data-i="${i}" aria-label="${a} ${P[i].name}">${a[0].toUpperCase()}${a.slice(1)}</button>`).join('')
 }
 
-function step(i) {
-  const p = P[i], c = colour(i), what = chosen(i), before = need(i), running = now.running === i
+// The text of a step, which changes while a part runs, apart from its buttons.
+function face(i) {
+  const p = P[i], c = colour(i), before = need(i), running = now.running === i
   const also = c !== 'green' && before.length && ready(i) && now.running === null ? `<small>Runs ${list(before)} first</small>` : ''
   const shown = running && from === 'ui' && bar(i)
-  const face = `<span class="face"><b>${p.name}</b>${shown || `<span>${E(line(i, c))}</span>`}${also}</span>`
+  return `<b>${p.name}</b>${shown || `<span>${E(line(i, c))}</span>`}${also}`
+}
+function step(i) {
+  const p = P[i], c = colour(i), what = chosen(i), running = now.running === i, face = '<span class="face"></span>'
   const label = c === 'red' ? 'Failed' : COMMAND[i][['grey', 'green', 'yellow'].indexOf(c)]
   return `<div class="cmd ${c}">${p.popup
     ? `<button class="pick ${what === null ? 'todo' : ''}" data-a="popup" data-i="${i}">${face}<span class="ask">${what === null ? p.ask : 'Change'}${ICON.next}</span></button>`
@@ -300,6 +384,9 @@ function status() {
 function draw() {
   const focus = { ...document.activeElement?.dataset }, inSteps = Boolean(document.activeElement?.closest('#ui'))
   const set = (e, text) => { if (e.textContent !== text) e.textContent = text }
+  // Written only when it changes: a click is lost when its button is replaced
+  // between mouse down and mouse up.
+  const put = (e, html) => { if (e.written !== html) e.innerHTML = e.written = html }
   set($('#status'), status())
   $('#export-results').disabled = now.parts[4].ran === null || now.running !== null
   $('#imports').innerHTML = coloured(importsCode())
@@ -316,39 +403,47 @@ function draw() {
     q('.hl').innerHTML = `${coloured(p.code || PLACEHOLDER[i])}\n`
     const command = now.running === i ? `<button class="q" data-a="stop" data-i="${i}" aria-label="Stop: ${p.name}">Stop</button>`
       : i || p.code.trim() || s.ran ? `<button class="q" data-a="run" data-i="${i}" ${(ready(i) || i === 0) && now.running === null ? '' : 'disabled'} aria-label="${s.ran === null ? 'Run cell' : 'Run again'}: ${p.name}">${s.ran === null ? 'Run cell' : 'Run again'}</button>` : ''
-    q('.lens').innerHTML = command + tools(i)
+    put(q('.lens'), command + tools(i))
     const shown = now.running === i && from === 'script' && bar(i)
     if (shown) q('.out').innerHTML = shown
     else set(q('.out'), [s.output, s.facts, s.failed].filter(Boolean).map(x => x.trimEnd()).join('\n\n'))
   }
-  for (const li of document.querySelectorAll('#steps li')) li.innerHTML = step(+li.dataset.i)
-  // The buttons are new elements, so the focus goes back to the same one.
+  for (const li of document.querySelectorAll('#steps li')) {
+    put(li, step(+li.dataset.i))
+    put(li.querySelector('.face'), face(+li.dataset.i))
+  }
+  for (const e of document.querySelectorAll('.waits')) if (waits()) put(e, waits())
+  // The buttons may be new elements, so the focus goes back to the same one.
   if (focus.a && !document.activeElement?.dataset.a) document.querySelector(`${inSteps ? '#ui' : '#script'} [data-a="${focus.a}"][data-i="${focus.i}"]:enabled`)?.focus()
 }
 
 // --- the script ------------------------------------------------------------------
 
-// Where the script is kept: in this browser, or by an app on a server, so
-// that it outlives the connection.
-let onServer = false, saving
+// The script is kept in this browser, or by the app when that runs on a server,
+// so that it outlives the connection.
+let saving
 function save() {
   clearTimeout(saving)
   saving = setTimeout(() => {
     const script = { codes: P.map(p => p.code), imports: libraries }
-    if (onServer) api('PUT', 'script', script).catch(() => {})
-    else localStorage.setItem('script', JSON.stringify(script))
+    // Saved again, with the edits since, when a lost connection is back.
+    if (home) api('PUT', 'script', script).catch(() => losing?.then(save))
+    else localStorage.setItem('neurostats-script', JSON.stringify(script))
   }, 250)
 }
 async function restore() {
-  let script = {}
-  try {
-    script = await api('GET', 'script')
-    onServer = true
-  } catch (e) {
-    if (e.status !== 404) throw e
-    script = JSON.parse(localStorage.getItem('script') ?? '{}')
+  let script = null
+  if (!home) script = JSON.parse(localStorage.getItem('neurostats-script') ?? '{}')
+  while (!script) {
+    try {
+      script = await api('GET', 'script')
+    } catch (e) {
+      // Asked again when the connection is back.
+      if (!losing) throw e
+      await losing
+    }
   }
-  script.codes?.forEach((code, i) => { P[i].code = code })
+  script.codes?.forEach((code, i) => { P[i].code = P[i].restored = code })
   libraries = script.imports ?? []
 }
 const edited = () => { save(); draw() }
@@ -357,7 +452,7 @@ for (const t of document.querySelectorAll('.cell textarea')) t.oninput = () => {
 
 const DO = {
   run: i => i === 5 && colour(5) === 'green' && now.parts[5].view ? show(true) : run(i),
-  stop: () => post('stop'),
+  stop: () => { stopped = true; wake(); return post('stop') },
   popup: i => P[i].popup(),
   clear: async i => take(await post('clear', { part: i })),
   undo: i => { const p = P[i]; if (p.points[p.at] !== p.code) point(p); p.code = p.points[--p.at]; edited() },
@@ -373,6 +468,7 @@ const light = i => document.querySelectorAll('.cell, #steps li').forEach(e => e.
 for (const t of ['pointerover', 'focusin']) $('#cols').addEventListener(t, e => light(e.target.closest('.cell, #steps li')?.dataset.i))
 $('#cols').addEventListener('pointerleave', () => light())
 
+if (web) for (const e of document.querySelectorAll('#lib > :not(#lib-list)')) e.hidden = true
 function drawLibraries() {
   const others = [...new Set([...COMMON, ...libraries])]
   $('#lib-list').innerHTML = [...ALWAYS.map(l => `<label><input type="checkbox" checked disabled> ${l.slice(7)}</label>`), ...others.map(l => `<label><input type="checkbox" value="${E(l)}" ${libraries.includes(l) ? 'checked' : ''}> ${E(l)}</label>`)].join('')
@@ -403,7 +499,10 @@ function download(blob, name) {
 $('#export-script').onclick = () => act(() => {
   const cells = P.filter(p => p.code.trim()).map(p => `# %% ${p.name}\n${p.code}`)
   download(new Blob([`${[importsCode(), ...cells].join('\n\n')}\n`]), 'analysis.py')
-  if (P.some((p, i) => colour(i) === 'yellow')) say('note', 'The results in memory do not come from the script as it stands: a part has changed since it ran.')
+  say('note', [
+    web && 'Run the script from the folder that holds the image folder and the table.',
+    P.some((p, i) => colour(i) === 'yellow') && 'The results in memory do not come from the script as it stands: a part has changed since it ran.',
+  ].filter(Boolean).join(' '))
 })
 $('#export-results').onclick = () => act(async () => download(await api('GET', 'results.zip'), 'results.zip'))
 
@@ -427,11 +526,62 @@ grip.onkeydown = e => {
   const d = { ArrowLeft: -40, ArrowRight: 40 }[e.key]
   if (d) { e.preventDefault(); moveGrip(grip.getBoundingClientRect().left + 5 + d) }
 }
-function show(on) {
-  const view = now.parts[5].view
+// The view in the viewer, the addresses of its maps, those of earlier views, and
+// the load that goes on: { view, done }.
+let shown = null, addresses = [], stale = [], loading = null
+const release = urls => { for (const url of urls.splice(0)) URL.revokeObjectURL(url) }
+// The page with the earlier maps is gone only now.
+$('#vis').onload = () => release(stale)
+
+// Gives the maps of the latest view to the viewer, and returns whether it did.
+// A load of the same view that goes on already is used.
+function load() {
+  const { view } = now.parts[5]
+  if (loading?.view !== view) {
+    const mine = loading = { view }
+    mine.done = fetchMaps(mine).finally(() => {
+      if (loading === mine) loading = null
+      draw()
+    })
+    draw()
+  }
+  return loading.done
+}
+
+async function fetchMaps(mine) {
+  const { view } = mine, made = []
+  const address = blob => { made.push(URL.createObjectURL(blob)); return made.at(-1) }
+  let data, failed = null
+  try {
+    const what = await api('GET', 'view/view.json')
+    for (const m of [...what.maps, ...(what.background ? [what.background] : [])]) m.address = address(await api('GET', `view/${m.file}`))
+    data = address(new Blob([JSON.stringify(what)], { type: 'application/json' }))
+  } catch (e) {
+    failed = e
+  }
+  try {
+    if (failed instanceof Gone) throw failed
+    // The files have the same names in every view, so these may be of two views
+    // when there is a new one by now, also from another page.
+    await refresh()
+    if (mine !== loading || now.running === 5) return false
+    if (now.parts[5].view !== view) return now.parts[5].view !== null && await load()
+    if (failed) throw failed
+    stale.push(...addresses)
+    addresses = made.splice(0)
+    shown = view
+    $('#vis').src = `viewer/?data=${encodeURIComponent(data)}`
+    return true
+  } finally {
+    release(made)
+  }
+}
+
+async function show(on) {
+  const { view } = now.parts[5]
   if (on && !view) return
-  const url = `viewer/index.html?data=../data/${view}/`
-  if (on && $('#vis').getAttribute('src') !== url) $('#vis').src = url
+  // Maps that are there already stay, with what the user has set in the viewer.
+  if (on && view !== shown && !await load()) return
   for (const id of ['vis', 'back']) $(`#${id}`).hidden = !on
   for (const id of ['cols', 'mode']) $(`#${id}`).hidden = on
 }
@@ -454,27 +604,24 @@ const tile = (group, value, title, text, on, off) => `<label><input type="radio"
 const CUSTOM = '<p class="note">This part holds custom code. Done will replace it.</p>'
 
 // The settings the popup starts from, and the line above them for custom code.
-async function settingsOf(i) {
-  const p = P[i], code = p.code
-  if (!p.settings.has(code)) p.settings.set(code, code.trim() ? await post('parse', { part: i, code }) : {})
-  const s = p.settings.get(code)
+function settingsOf(i) {
+  const s = readCode(i, P[i].code)
   return s.custom ? [{}, CUSTOM] : [s, '']
 }
 // Done: writes the code of the part and closes the popup.
-async function write(i, settings) {
-  const p = P[i], { code } = await post('code', { part: i, settings })
+function write(i, settings) {
+  const p = P[i], code = codeFor(i, settings)
   point(p)
   p.code = code
-  p.settings.set(code, settings)
   point(p)
   $('#dialog').close()
   edited()
 }
 // Wires Done, with errors shown in the popup.
 const onDone = (d, i, settings) => {
-  d.querySelector('form').onsubmit = async e => {
+  d.querySelector('form').onsubmit = e => {
     e.preventDefault()
-    try { await write(i, settings()) } catch (e) { if (!(e instanceof Gone)) found(d, e.message) }
+    try { write(i, settings()) } catch (e) { found(d, e.message) }
   }
 }
 function found(d, bad, good = '', more = '') {
@@ -483,13 +630,26 @@ function found(d, bad, good = '', more = '') {
   e.innerHTML = `<b>${E(bad || good)}</b>${more}`
   e.hidden = false
 }
-// Calls `job` once calls have paused, and drops the answer of an older one.
-function paused(job) {
+// Asks Python something for the popup, which says what the answer waits for.
+function question(d, path, body) {
+  const e = d.querySelector('#found'), answer = post(path, body)
+  if (waits()) {
+    e.className = 'found'
+    e.innerHTML = '<p class="waits"></p>'
+    e.hidden = false
+    draw()
+  }
+  return answer
+}
+// Calls `job` once calls have paused, and drops the answer of an older one and
+// one that comes when the dialog holds another popup.
+function paused(d, job) {
+  const form = d.querySelector('form')
   let timer, n = 0
   return () => {
-    const mine = ++n
+    const mine = ++n, latest = () => mine === n && form.isConnected
     clearTimeout(timer)
-    timer = setTimeout(() => job(() => mine === n), 250)
+    timer = setTimeout(() => { if (latest()) job(latest) }, 250)
   }
 }
 
@@ -506,6 +666,7 @@ const relative = path => {
 }
 const TREE = { up: icon('M8 13V3.5M3.5 8L8 3.5 12.5 8'), folder: icon('M1.5 3.5h4.5l1.5 1.5h7v8h-13z'), file: icon('M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3') }
 function pick(kind, from) {
+  if (web) return choose(kind)
   return new Promise(done => {
     const d = popup(`<h2>Choose a ${kind}</h2><div class="body"><p class="mono" id="where"></p><p id="tree-bad" role="alert"></p><ul></ul></div>
       <div class="end"><button class="b" value="">Cancel</button>${kind === 'folder' ? '<button class="b main" value="here">Use this folder</button>' : ''}</div>`, false, $('#files'))
@@ -538,17 +699,42 @@ function pick(kind, from) {
     go(from ? (kind === 'file' ? (from.includes('/') ? from.replace(/\/[^/]*$/, '') || '/' : '.') : from) : lastFolder, true)
   })
 }
+// The same with the dialog of the browser, which gives the files and not where
+// they are: Python gets them under their own name in its working folder. They are
+// on their way when the name is returned, so a question about them comes after them.
+async function choose(kind) {
+  const input = Object.assign(document.createElement('input'), { type: 'file', webkitdirectory: kind === 'folder' })
+  const files = await new Promise(done => {
+    input.onchange = () => done([...input.files])
+    input.oncancel = () => done(null)
+    input.click()
+  })
+  if (!files) return null
+  if (!files.length) throw new Error('There are no files in this folder.')
+  const paths = kind === 'folder' ? files.map(f => f.webkitRelativePath) : null
+  // Emscripten takes these for folders that it has made already.
+  const odd = paths?.map(p => p.split('/')).find(p => p.length > 2 && p[1] in {})
+  if (odd) throw new Error(`Rename the folder \`${odd[1]}\`: it cannot be read in the browser under this name.`)
+  const own = paths ? paths[0].split('/')[0] : files[0].name
+  // What a field of a popup keeps of it, and no name that Python takes for another folder.
+  const name = own.replace(/[\r\n]/g, '').trim().replace(/^(~|\.\.?)?$/, 'data')
+  const job = act(async () => take(await post('choose', { name, files, paths: paths?.map(p => p.slice(own.length + 1)) ?? null })))
+  choosing = job
+  job.then(() => { if (choosing === job) choosing = null })
+  return name
+}
 // A field for a path with a button that picks it.
-const pathField = (id, kind, label, value) => `<div class="file"><button type="button" class="b ${value ? '' : 'main'}" data-pick="${id}" data-kind="${kind}">Choose ${kind}</button><input id="${id}" class="mono" aria-label="${label}" value="${E(value ?? '')}" spellcheck="false" placeholder="or write the path"></div>`
+const pathField = (id, kind, label, value) => `<div class="file"><button type="button" class="b ${value ? '' : 'main'}" data-pick="${id}" data-kind="${kind}">Choose ${kind}</button>${web ? '<small>The files stay on this computer.</small>' : ''}<input id="${id}" class="mono" aria-label="${label}" value="${E(value ?? '')}" spellcheck="false" placeholder="or write the path"></div>`
 function onPick(d, changed) {
   for (const b of d.querySelectorAll('[data-pick]')) {
     b.onclick = async () => {
       b.disabled = true
       try {
         const path = await pick(b.dataset.kind, d.querySelector(`#${b.dataset.pick}`).value.trim())
-        if (path) { d.querySelector(`#${b.dataset.pick}`).value = path; changed(b.dataset.pick) }
+        // The browser's dialog does not keep the popup open: this may be another one.
+        if (path && b.isConnected) { d.querySelector(`#${b.dataset.pick}`).value = path; changed(b.dataset.pick) }
       } catch (e) {
-        if (!(e instanceof Gone)) found(d, e.message)
+        if (b.isConnected && !(e instanceof Gone)) found(d, e.message)
       } finally {
         b.disabled = false
       }
@@ -557,7 +743,7 @@ function onPick(d, changed) {
 }
 
 async function brainPopup() {
-  const [s, custom] = await settingsOf(1)
+  const [s, custom] = settingsOf(1)
   const d = popup(`<h2>Brain data</h2><div class="body"><div class="two"><div>${custom}
     <h3>Type of data</h3><div class="tiles">${tile('type', 'v', 'Volume', '3-D images, one per subject', true)}${tile('type', 's', 'Surface', 'Cortical surface maps', false, true)}${tile('type', 'f', 'Over time', 'fMRI series', false, true)}</div>
     <h3>Folder</h3>${pathField('root', 'folder', 'Folder', s.root)}</div>
@@ -568,7 +754,7 @@ async function brainPopup() {
     <input id="rule" class="mono" aria-label="Rule" spellcheck="false" value="${E(s.pattern ?? '')}"></div>
     <div class="found" id="found" aria-live="polite" hidden></div>
     <div id="keep" ${s.root ? '' : 'hidden'}><h3>Voxels to keep</h3>
-    <label class="or"><input type="radio" name="keep" value="mean" ${s.mask ? '' : 'checked'}>Where the mean image is above</label><input id="mean" type="number" step="0.01" required aria-label="Mean above" value="${s.mean_above ?? 0.2}">
+    <label class="or"><input type="radio" name="keep" value="mean" ${s.mask ? '' : 'checked'}>Where the mean image is above</label><input id="mean" type="number" step="0.01" required aria-label="Mean above" value="${E(s.mean_above ?? 0.2)}">
     <label class="or"><input type="radio" name="keep" value="mask" ${s.mask ? 'checked' : ''}>Where a mask image is not zero</label><div id="mask-row">${pathField('mask', 'file', 'Mask image', s.mask)}</div></div></div></div></div>${END}`)
   const q = x => d.querySelector(x), byMask = () => q('[name=keep]:checked').value === 'mask'
   // The arrows step from the value attribute when there is no min, so keeping it
@@ -580,11 +766,11 @@ async function brainPopup() {
     q('#mask-row').hidden = !byMask()
     q('#done').disabled = !fits || (byMask() && !q('#mask').value.trim())
   }
-  const look = paused(async latest => {
+  const look = paused(d, async latest => {
     const root = q('#root').value.trim()
     if (!root) return
     let r
-    try { r = await post('find', { root, pattern: q('#rule').value.trim(), again: searched === root }) } catch (e) {
+    try { r = await question(d, 'find', { root, pattern: q('#rule').value.trim(), again: searched === root }) } catch (e) {
       if (latest() && !(e instanceof Gone)) found(d, e.message)
       return
     }
@@ -613,7 +799,7 @@ async function brainPopup() {
 }
 
 async function behaviorPopup() {
-  const [s, custom] = await settingsOf(2), [images] = await settingsOf(1)
+  const [s, custom] = settingsOf(2), [images] = settingsOf(1)
   const d = popup(`<h2>Behaviour</h2><div class="body"><div class="two"><div>${custom}
     <h3>Table</h3><p>One row per subject, with a column of ids that match the images.</p>${pathField('path', 'file', 'Table', s.path)}</div>
     <div><p id="wait">Choose a file first. Then you say which columns to use.</p><div id="more" hidden>
@@ -636,14 +822,14 @@ async function behaviorPopup() {
     q('#add').innerHTML = `<option value="">${free.length ? 'Add a covariate …' : 'No more columns'}</option>${free.map(c => option(c, confoundWhy(c))).join('')}`
     const bad = !id ? 'Pick the id column.' : !score ? 'Pick the predictor.' : id === score ? 'The id and the predictor must be different columns.' : ''
     const n = table.columns.find(c => c.name === id)?.images
-    found(d, bad, `${table.n} rows found`, bad || n == null ? '' : `<p>${n} of them have an image.</p>`)
+    found(d, bad, `${table.n} rows found`, bad || n == null ? '' : `<p>${E(n)} of them have an image.</p>`)
     q('#done').disabled = Boolean(bad)
   }
-  const look = paused(async latest => {
+  const look = paused(d, async latest => {
     const path = q('#path').value.trim()
     if (!path) return
     try {
-      const t = await post('table', { path, root: images.root, pattern: images.pattern })
+      const t = await question(d, 'table', { path, root: images.root, pattern: images.pattern })
       if (!latest()) return
       table = t
     } catch (e) {
@@ -671,11 +857,11 @@ async function behaviorPopup() {
 }
 
 async function analysisPopup() {
-  const [set, custom] = await settingsOf(4), s = { method: 'glm', correction: 'tfce', n_perm: 5000, seed: 2809, radius_mm: 6, ...set }
+  const [set, custom] = settingsOf(4), s = { method: 'glm', correction: 'tfce', n_perm: 5000, seed: 2809, radius_mm: 6, ...set }
   const d = popup(`<h2>Analysis</h2><div class="body"><div class="two"><div>${custom}<h3>Type of analysis</h3><div class="tiles">${tile('method', 'glm', 'GLM / OLS', 'One test per voxel', s.method === 'glm')}${tile('method', 'bca', 'BCA', 'Whole-brain, shared and local effects together', s.method === 'bca')}${tile('method', 'mean_test', 'Brain mean', 'One test of each subject\'s mean', s.method === 'mean_test')}</div></div>
     <div><h3>How to find effects</h3><p id="fixed"></p><div class="tiles" id="correction">${tile('correction', 'tfce', 'TFCE', 'Clusters without picking a threshold', s.method !== 'glm' || s.correction === 'tfce')}${tile('correction', 'fwe', 'Single voxels', 'Strict, FWE corrected', s.method === 'glm' && s.correction === 'fwe')}${tile('correction', 'fdr', 'FDR', 'No shuffles, fast', s.correction === 'fdr')}</div>
     <label class="or" id="mean-label"><input type="checkbox" id="mean-confound" ${s.mean_as_confound ? 'checked' : ''}>Brain mean as a confound</label>
-    <div id="options"><h3>Options</h3><div class="num"><label id="radius-label">Sphere radius, mm<input id="radius" type="number" min="0" step="any" required value="${s.radius_mm}"></label><label>Shuffles<input id="n" type="number" min="1" step="1" required value="${s.n_perm}"></label><label>Seed<input id="seed" type="number" min="0" step="1" required value="${s.seed}"></label></div></div>
+    <div id="options"><h3>Options</h3><div class="num"><label id="radius-label">Sphere radius, mm<input id="radius" type="number" min="0" step="any" required value="${E(s.radius_mm)}"></label><label>Shuffles<input id="n" type="number" min="1" step="1" required value="${E(s.n_perm)}"></label><label>Seed<input id="seed" type="number" min="0" step="1" required value="${E(s.seed)}"></label></div></div>
     <div class="found" id="found" aria-live="polite" hidden></div></div></div></div>${END}`)
   const q = x => d.querySelector(x), of = n => q(`[name=${n}]:checked`).value
   const update = () => {
@@ -779,10 +965,17 @@ function connectPopup() {
   }
   drawConnection()
 }
-$('#connect').onclick = () => act(async () => { connection = await api('GET', 'connect'); connectPopup() })
+// The site only: a page of the web cannot start ssh, so the user does.
+const commandPopup = () => popup(`<h2>Connect to server</h2><div class="body"><p>Run this in a terminal, with your own login in place of <b class="mono">you@server</b>, and open the link it prints.</p>
+    <pre class="said">ssh -t -L 8000:127.0.0.1:8000 you@server python3 -m neurostats --port 8000 --no-browser</pre>
+    <p>The app then comes from the server, with its version of neurostats, and starts in the home folder. It ends when the terminal is closed.</p>
+    <p>If the server does not have neurostats, install it there:</p><pre class="said">pip install neurostats</pre>
+    <p><b>Connect to server</b> of the local app keeps the app running after the connection drops.</p></div>
+    <div class="end"><button class="b" type="button" data-close>Close</button></div>`, false)
+$('#connect').onclick = () => web ? commandPopup() : act(async () => { connection = await api('GET', 'connect'); connectPopup() })
 
 function drawBanner() {
-  say('remote', `${E(banner)} · neurostats ${E(now.version)}`)
+  say('remote', E(banner) + (now.version && ` · neurostats ${E(now.version)}`))
   const button = (text, job) => {
     const b = Object.assign(document.createElement('button'), { className: 'b', textContent: text })
     b.onclick = () => act(job)
@@ -792,20 +985,26 @@ function drawBanner() {
   button('Stop app', async () => { await post('quit'); location.assign(back) })
 }
 
+// The browser asks before it closes or reloads the page and deletes the objects.
+if (web) addEventListener('beforeunload', e => { if (now.parts.some(s => s.facts !== null)) e.preventDefault() })
+
 // --- start ---------------------------------------------------------------------------------
 
 act(async () => {
   for (const p of P) Object.assign(p, { points: [p.code], at: 0 })
   draw()
+  if (home) drawBanner()
+  // An edit saved before the script of the server is here would replace it.
+  $('#box').inert = home !== null
   await restore()
+  $('#box').inert = false
   for (const p of P) Object.assign(p, { points: [p.code], at: 0 })
   drawLibraries()
+  draw()
+  $('#connect').hidden = home !== null
+  if (!home && !web) watchConnection().catch(() => {})
   await refresh()
-  follow()
   if (home) drawBanner()
   // An app on a server stops when no page has asked it anything for an hour.
   setInterval(() => refresh().catch(() => {}), 30 * 60 * 1000)
-  if (onServer) return
-  $('#connect').hidden = false
-  watchConnection().catch(() => {})
 })

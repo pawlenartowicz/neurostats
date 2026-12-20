@@ -723,12 +723,12 @@ fn g14_a_null_that_does_not_fit_is_refused() {
     );
 }
 
-/// A cancelled run returns `Cancelled` and no null, whether the flag was set
-/// before the run or by another thread during it; an unset flag changes no
-/// bit, on one thread and on four.
+/// A cancelled run returns `Cancelled` and no null, whether `cancel` says stop
+/// from the start or from some time during the run; one that never does
+/// changes no bit, on one thread and on four.
 #[cfg(feature = "parallel")]
 #[test]
-fn cancel_flag_stops_a_run_and_never_changes_one() {
+fn cancel_stops_a_run_and_never_changes_one() {
     use neurostats::{NeuroError, tfce_ols_threads};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -747,15 +747,18 @@ fn cancel_flag_stops_a_run_and_never_changes_one() {
         weighting: Weighting::Exact,
     };
     let flag = AtomicBool::new(false);
-    let run = |n_perm: u64, threads: usize, cancel| {
+    let stop = || flag.load(Ordering::Relaxed);
+    let run = |n_perm: u64, threads: usize, cancelled: bool| {
         let mut opts = PermOpts::new(Some(p), Tail::TwoSided, 5, n_perm);
-        opts.cancel = cancel;
+        if cancelled {
+            opts.cancel = Some(&stop);
+        }
         tfce_ols_threads(&dom, &y, n, Some(&tested), &[], &opts, threads)
     };
     for threads in [1, 4] {
         flag.store(false, Ordering::Relaxed);
-        let plain = run(100, threads, None).unwrap();
-        assert_eq!(run(100, threads, Some(&flag)).unwrap(), plain);
+        let plain = run(100, threads, false).unwrap();
+        assert_eq!(run(100, threads, true).unwrap(), plain);
 
         // Millions of draws take minutes, so ending early is the flag's doing.
         let start = Instant::now();
@@ -764,13 +767,13 @@ fn cancel_flag_stops_a_run_and_never_changes_one() {
                 std::thread::sleep(Duration::from_millis(50));
                 flag.store(true, Ordering::Relaxed);
             });
-            run(5_000_000, threads, Some(&flag))
+            run(5_000_000, threads, true)
         });
         assert_eq!(stopped, Err(NeuroError::Cancelled));
         assert!(start.elapsed() < Duration::from_secs(10));
 
         // The flag is still set.
-        assert_eq!(run(100, threads, Some(&flag)), Err(NeuroError::Cancelled));
+        assert_eq!(run(100, threads, true), Err(NeuroError::Cancelled));
     }
 }
 

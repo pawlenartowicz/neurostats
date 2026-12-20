@@ -307,15 +307,29 @@ def test_quit_stops_a_run_and_leaves_no_process(there):
 # --- what it keeps ------------------------------------------------------------
 
 
+def test_damaged_script_is_put_aside(there):
+    there.start()
+    kept, broken = there.remote / "script.json", there.remote / "script.broken.json"
+    for text in (b"", b"{", b"\xff", b"null", b"[]", b"{}", b'{"codes": 1, "imports": []}',
+                 b'{"codes": [1], "imports": []}', b'{"codes": [], "imports": [null]}',
+                 json.dumps({"codes": [""] * 7, "imports": []}).encode()):
+        kept.write_bytes(text)
+        assert there.ask("GET", "/api/script") == (200, b"{}"), text
+        assert broken.read_bytes() == text and not kept.exists()
+    script = {"codes": ["x = 1"] + [""] * 5, "imports": ["scipy"]}
+    assert there.ask("PUT", "/api/script", script)[0] == 200
+    assert json.loads(there.ask("GET", "/api/script")[1]) == script
+
+
 @pytest.mark.parametrize("code, kind", [(TFCE, ns.Results), (BCA, ns.BcaResult)])
 def test_new_app_brings_back_script_and_res(there, code, kind):
     there.start()
     there.load(code)
     script = {"codes": [MINE, BRAIN, BEHAVIOR, "", code, VIEW], "imports": ["scipy"]}
     assert there.ask("PUT", "/api/script", script)[0] == 200
-    view = there.run(5, VIEW)["view"]
-    files = sorted(m["file"] for m in json.loads(there.ask("GET", f"/data/{view}/view.json")[1])["maps"])
-    maps = [there.ask("GET", f"/data/{view}/{f}")[1] for f in (*files, "background.nii.gz")]
+    there.run(5, VIEW)
+    files = sorted(m["file"] for m in json.loads(there.ask("GET", "/api/view/view.json")[1])["maps"])
+    maps = [there.ask("GET", f"/api/view/{f}")[1] for f in (*files, "background.nii.gz")]
     facts, session = there.state()["parts"][4]["facts"], there.session()
     there.ask("POST", "/api/quit", {})
     wait(lambda: stopped(there, session))
@@ -329,7 +343,7 @@ def test_new_app_brings_back_script_and_res(there, code, kind):
     assert state["failed"] is None and not any(p["ran"] for p in there.state()["parts"][:4])
     import gzip
 
-    again = [there.ask("GET", f"/data/{state['view']}/{f}")[1] for f in (*files, "background.nii.gz")]
+    again = [there.ask("GET", f"/api/view/{f}")[1] for f in (*files, "background.nii.gz")]
     assert [gzip.decompress(a) for a in again] == [gzip.decompress(m) for m in maps]
     status, body = there.ask("GET", "/api/results.zip")
     assert status == 200

@@ -1,0 +1,30 @@
+{
+  "pyodide/pyodide.mjs": {
+    "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs",
+    "sha256": "1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70"
+  },
+  "pyodide/pyodide.asm.mjs": {
+    "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.asm.mjs",
+    "sha256": "22514b8be6980e28a02c8b1d6387ce8dfe666fc4edf8d547cff5dce29ff4d972"
+  },
+  "pyodide/pyodide.asm.wasm": {
+    "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.asm.wasm",
+    "sha256": "e14d49ceca9b4a0e274ea918f3a898de2d3880b6e5573a6cfe1a2267ecc70329"
+  },
+  "pyodide/python_stdlib.zip": {
+    "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/python_stdlib.zip",
+    "sha256": "2bd3394a145bfbbe5bbc9d9d6ab9136abbb986c6fef6c142b3a2962227aa5c28"
+  },
+  "pyodide/pyodide-lock.json": {
+    "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide-lock.json",
+    "sha256": "5dc2fc119108bc148c7457dc86e7675b5c87e1cafd420b9c34c1eaef7b36c010"
+  },
+  "wheels/nibabel-5.5.0-py3-none-any.whl": {
+    "url": "https://files.pythonhosted.org/packages/96/6e/f1702e042fa5ab28cfb5822578afd320ed0cf9f25959cb778be865e3a819/nibabel-5.5.0-py3-none-any.whl",
+    "sha256": "2be7f9a33750a1af7983d5d067bac96cde4e954ea509a6a8ecd2a16d7a8f4c03"
+  },
+  "wheels/tqdm-4.70.2-py3-none-any.whl": {
+    "url": "https://files.pythonhosted.org/packages/62/3b/1be88874b4a3ba59026e1eb28bf3a1e9b56641162e86cbfd38baeb3282d9/tqdm-4.70.2-py3-none-any.whl",
+    "sha256": "5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e"
+  }
+}

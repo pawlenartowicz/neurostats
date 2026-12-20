@@ -1,5 +1,6 @@
 """Progress bars for reading maps and for the permutation draws. A ``tqdm`` bar
-by default; the app's child process replaces ``make`` with its own.
+by default; the app replaces ``make`` with its own in the Python that runs the
+parts.
 ``TQDM_DISABLE=1`` turns the ``tqdm`` bars off."""
 
 from __future__ import annotations

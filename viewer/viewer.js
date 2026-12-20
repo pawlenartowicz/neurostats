@@ -1,17 +1,19 @@
-// The screen: reads view.json and its maps from the folder in ?data= and draws
-// them with NiiVue. Volume 0 is the background, 1 the voxels that do not pass
-// the threshold, 2 those that do; NiiVue cuts a map on its own values only, so
-// the threshold by another map is applied here, by splitting the map in two.
+// The screen: reads the view.json at the address in ?data= and its maps, and
+// draws them with NiiVue. An entry of view.json has a `file`, its name, and may
+// have an `address`; without one the file is read next to view.json. Volume 0
+// is the background, 1 the voxels that do not pass the threshold, 2 those that
+// do; NiiVue cuts a map on its own values only, so the threshold by another map
+// is applied here, by splitting the map in two.
 
 import NiiVue from './nv/niivue.webgl2.js'
 import { indexAt, invert, mmAt, mosaic, range, split } from './maps.js'
 
 const $ = id => document.getElementById(id)
-// The folder name is a secret: the tab keeps it for a reload, the address drops it.
-const data = new URLSearchParams(location.search).get('data') ?? sessionStorage.getItem('data') ?? 'data/'
+// The address of the data is a secret: the tab keeps it for a reload, and it
+// leaves the address bar.
+const data = new URLSearchParams(location.search).get('data') ?? sessionStorage.getItem('data') ?? 'data/view.json'
 sessionStorage.setItem('data', data)
 history.replaceState(null, '', location.pathname)
-const folder = new URL(data, location.href)
 const BACKGROUND = 0, REST = 1, PASS = 2
 
 const state = { view: null, maps: {}, dims: null, A: null, Ainv: null, shown: null, any: false }
@@ -105,15 +107,27 @@ function values(volume) {
   return slope && (slope !== 1 || inter) ? Float32Array.from(volume.img, v => v * slope + inter) : volume.img
 }
 
+/** The address at `href`, which must be of this site: one such as `javascript:`
+    would run code when "Download maps" follows it. */
+function addressOf(href, base) {
+  const url = new URL(href, base)
+  if (url.origin !== location.origin) throw new Error(`${href} is not an address of this site`)
+  return url.href
+}
+
+// What NiiVue loads for an entry. The reader is chosen by the extension, which a blob: address lacks.
+const source = m => ({ url: m.address, name: m.file })
+
+// `background` is what NiiVue loads for volume 0, nothing for none.
 async function load(background) {
-  const first = new URL(state.view.maps[0].file, folder).href
+  const first = source(state.view.maps[0])
   const overlay = {
-    url: first, colormap: 'nsRed', colormapNegative: 'nsBlue', calMin: 0.001, calMax: Number($('range').value),
+    ...first, colormap: 'nsRed', colormapNegative: 'nsBlue', calMin: 0.001, calMax: Number($('range').value),
   }
-  const [low, high] = background ? range(values(await nv.prepareVolume({ url: background }))) : [0, 1]
+  const [low, high] = background ? range(values(await nv.prepareVolume(background))) : [0, 1]
   await nv.loadVolumes([
-    background ? { url: background, colormap: 'nsGrey', calMin: low, calMax: high, isColorbarVisible: false }
-      : { url: first, opacity: 0, isColorbarVisible: false },
+    background ? { ...background, colormap: 'nsGrey', calMin: low, calMax: high, isColorbarVisible: false }
+      : { ...first, opacity: 0, isColorbarVisible: false },
     { ...overlay, name: 'rest.nii.gz', opacity: Number($('rest').value), isColorbarVisible: false },
     { ...overlay, name: 'pass.nii.gz' },
   ])
@@ -132,7 +146,7 @@ async function ownBackground() {
   }
   const same = state.dims.every((n, k) => volume.hdr.dims[k + 1] === n) && near(rows(volume), state.A)
   if (!same) return say(`${file.name} is not on the grid of the maps`)
-  await load(file)
+  await load({ url: file })
   await update()
 }
 
@@ -162,7 +176,7 @@ function wire() {
   $('range').onchange = () => Promise.all([REST, PASS].map(i => nv.setVolume(i, { calMax: Number($('range').value) })))
   $('own').onchange = ownBackground
   $('picture').onclick = () => nv.saveBitmap('neurostats.png')
-  $('download').onclick = () => state.view.maps.forEach(m => download(new URL(m.file, folder).href, m.file))
+  $('download').onclick = () => state.view.maps.forEach(m => download(m.address, m.file))
 }
 
 async function start() {
@@ -170,9 +184,10 @@ async function start() {
     $('side').inert = true
     return say('This viewer needs WebGL2, which this browser does not have or has turned off.')
   }
-  const answer = await fetch(new URL('view.json', folder))
-  if (!answer.ok) throw new Error(`no result at ${folder}`)
+  const at = addressOf(data, location.href), answer = await fetch(at)
+  if (!answer.ok) throw new Error(`no result at ${at}`)
   const view = state.view = await answer.json()
+  for (const m of [...view.maps, ...(view.background ? [view.background] : [])]) m.address = addressOf(m.address ?? m.file, at)
   $('name').textContent = view.title
   $('summary').textContent = Object.entries(view.summary ?? {}).map(([k, p]) => `${k} ${pText(p)}`).join(' · ')
 
@@ -190,9 +205,9 @@ async function start() {
   // edge of the mask fade into the white page instead of making a black rim.
   nv.addColormap('nsGrey', { R: [0, 64, 255], G: [0, 64, 255], B: [0, 64, 255], A: [0, 255, 255], I: [0, 64, 255] })
   await nv.attachToCanvas($('canvas'))
-  await load(view.background && new URL(view.background, folder).href)
+  await load(view.background && source(view.background))
   for (const m of view.maps) {
-    state.maps[m.name] = Float32Array.from((await nv.prepareVolume({ url: new URL(m.file, folder).href })).img)
+    state.maps[m.name] = Float32Array.from((await nv.prepareVolume(source(m))).img)
   }
   const overlay = nv.volumes[PASS]
   state.dims = Array.from(overlay.hdr.dims).slice(1, 4)
@@ -215,4 +230,5 @@ async function start() {
   window.viewer.ready = true
 }
 
+$('side').onsubmit = e => e.preventDefault()
 start().catch(e => { say(`The viewer could not start: ${e.message}`); console.error(e) })

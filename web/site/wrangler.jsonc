@@ -1,0 +1,10 @@
+// What wrangler publishes: the folder `out`, which build.js fills, as static files and
+// with no code of a Worker. The site's path is a route set by hand at Cloudflare, so
+// that the token of the release cannot change routes. No second copy at workers.dev.
+{
+  "name": "neurostats",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": { "directory": "out" }
+}

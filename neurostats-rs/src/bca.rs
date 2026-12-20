@@ -23,7 +23,7 @@ use faer::{Accum, Conj, Mat, MatRef, Par, Side};
 
 use crate::error::NeuroError;
 use crate::layout::Layout;
-use crate::permute::stat_err;
+use crate::permute::{check_cancel, stat_err};
 use crate::store::{SPAN_TOL, Store, dot};
 
 /// Store columns gathered per Gram product in [`patterns_setup`].
@@ -134,11 +134,14 @@ type PatternsSetup = (Vec<f64>, Vec<f64>, Vec<f64>);
 /// `n_v ≤ 1e-10`. `d̃_v = (d_v − g g'd_v) / n_v`, `n_v` its norm before
 /// scaling, `g` from [`crate::store::row_mean_direction`].
 ///
-/// Errors: [`NeuroError::InvalidParams`] when the eigendecomposition fails.
+/// Errors: [`NeuroError::InvalidParams`] when the eigendecomposition fails;
+/// [`NeuroError::Cancelled`] when `cancel`, called before each tile of both
+/// passes over the nodes, says stop.
 pub(crate) fn patterns_setup(
     store: &Store,
     g: &[f64],
     lam: f64,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<PatternsSetup, NeuroError> {
     // teacher: r_v is the correlation in the inner product of
     // G (G + λI)⁻¹ = U diag(h) U'; w_b = U diag(h) U' z_b lies in the span of
@@ -161,6 +164,7 @@ pub(crate) fn patterns_setup(
     let mut tile = Mat::<f64>::zeros(TILE.min(v), n);
     let mut gm = Mat::<f64>::zeros(n, n);
     for first in (0..v).step_by(TILE) {
+        check_cancel(cancel)?;
         let w = TILE.min(v - first);
         fill(&mut tile, first, w);
         tile_gram_add(&mut gm, tile.as_ref().subrows(0, w));
@@ -173,6 +177,7 @@ pub(crate) fn patterns_setup(
     let mut pm = Mat::<f64>::zeros(n, TILE.min(v));
     let mut inv_den = alloc::vec![0.0f64; v];
     for first in (0..v).step_by(TILE) {
+        check_cancel(cancel)?;
         let w = TILE.min(v - first);
         fill(&mut tile, first, w);
         faer::linalg::matmul::matmul(
@@ -222,12 +227,14 @@ type SearchlightSetup = (Vec<f64>, Vec<f64>);
 /// `1e-10` of the largest is dropped (its row stays zero), as is every one
 /// of a sphere whose columns are all zero.
 ///
-/// Errors: those of [`top_k`].
+/// Errors: those of [`top_k`]; [`NeuroError::Cancelled`] when `cancel`, called
+/// before each centre, says stop.
 pub(crate) fn searchlight_setup(
     layout: &Layout,
     store: &Store,
     g: &[f64],
     n_comp: usize,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<SearchlightSetup, NeuroError> {
     let n = store.n();
     let data = store.as_slice();
@@ -235,6 +242,7 @@ pub(crate) fn searchlight_setup(
     let n_centres = layout.centres().len();
     let mut u = alloc::vec![0.0f64; n_centres * n_comp * n];
     for (c, uc) in u.chunks_exact_mut(n_comp * n).enumerate() {
+        check_cancel(cancel)?;
         let sphere = layout.sphere(c);
         let m = sphere.len();
         let x = Mat::from_fn(n, m, |i, col| {

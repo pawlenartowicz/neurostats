@@ -17,6 +17,8 @@ The app works in the folder it was started from: the script runs there, the file
 
 The link holds a random token. Whoever has the link can run Python code as you, so do not share it.
 
+To use the app without installing anything, open [the web app](#the-web-app).
+
 ## The page
 
 The analysis is one Python script in six parts. You see it as a script, as steps, or both. The steps write the code; you can edit it or write your own.
@@ -38,6 +40,30 @@ The three names `brain`, `behavior` and `res` are fixed. How a part makes its ob
 - **Export script** saves the script as one `.py` file. **Export results** saves the maps as NIfTI, the result file of `res.save()` and the printed summary.
 
 The browser keeps the script of an open app, so a reload brings it back. A new app starts with an empty one: export a script you want to keep.
+
+## The web app
+
+The same page is at https://pawlenartowicz.pl/neurostats/, with nothing to install. Python runs inside the browser tab, and your files stay on your computer: the page reads them from your disk and sends them nowhere.
+
+1. Open the page. Python loads in the background, about 14 MB on the first visit. Meanwhile you can choose files and set up the analysis; a run you start waits for Python.
+2. Choose the folder with the images and the table. Some browsers call this an upload; nothing is uploaded.
+3. Run the steps, look at the maps and export the results, as in the local app.
+
+**Export script** gives the same script as the local app. Run it from the folder that holds the image folder and the table: with the images in `study/mri` and the table in `study`, run it in `study`.
+
+What is different from the local app:
+
+- **Memory.** Python has at most 4 GB for everything and 2 GB for one array. At 200,000 voxels a GLM with TFCE fits 1,342 subjects, and BCA fits 1,200 in Chromium and 1,000 in Firefox. For larger data install neurostats on your computer, or run it on a server.
+- **Threads.** A run uses one thread, whatever `n_jobs` says.
+- **Reloading.** The browser keeps the script. The data and the results in memory are lost, and the files have to be chosen again.
+- **Files.** The script can read only what you have chosen, under its own name: the folder `mri` is `"mri"`. Choosing another folder or file with the same name replaces the first. After changing files on disk, choose them again: the folder, and also the table or mask, which are copied when you choose them. Firefox does not always notice a changed file in the folder: it reads one of the same size with the new content, and cuts a longer one at the old size.
+- **Stop** cannot end a single long numpy call. Wait for it, or reload the page, which loses the objects in memory.
+- **Libraries.** nibabel is always there. Tick scipy, pandas, polars, matplotlib or scikit-learn (`sklearn`) under Libraries; it is downloaded at the next run. An `import` in your code alone is not enough. Other packages, nilearn among them, cannot be added.
+- **Plots.** Save plots of matplotlib with `plt.savefig()`; `plt.show()` shows nothing.
+- **Network.** The script cannot reach other sites.
+- **Connect to server** shows an `ssh` command to run in a terminal, which starts the app on the server and prints its link. That app ends when the terminal is closed.
+
+The web app is tested in Chromium and Firefox.
 
 ## Data on a server
 

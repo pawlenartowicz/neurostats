@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_call:   # the release workflow runs every gate before publishing
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -123,3 +126,55 @@ jobs:
           python viewer/tests/make_fixtures.py
           (cd viewer && npm test)
           (cd web && npm ci && npm test)
+
+  pyodide:
+    name: Pyodide wheel and web app (build + test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # The version and the target that [tool.cibuildwheel.pyodide] builds with.
+      - uses: dtolnay/rust-toolchain@1.93.0
+        with:
+          targets: wasm32-unknown-emscripten
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: neurostats-py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install cibuildwheel==4.4.0
+      # Cargo would take RUSTFLAGS in place of the flags Pyodide sets for its target.
+      - run: env -u RUSTFLAGS cibuildwheel --platform pyodide --output-dir dist
+      # The site has the browser pages itself; a wheel with them is three times as large.
+      - run: |
+          unzip -Z1 dist/*.whl > wheel.txt
+          ! grep _pages/ wheel.txt
+      - run: pip install .
+      - run: python tests/pyodide/cases.py native.npz
+      # The Pyodide version of pyproject.toml.
+      - run: npm install --no-save --prefix tests/pyodide pyodide@314.0.8
+      - run: node tests/pyodide/run.mjs dist/*.whl native.npz
+      - uses: actions/upload-artifact@v6
+        with:
+          name: pyodide-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+      # Only now: the build of the wheel above would take these pages along.
+      - run: cd viewer && npm ci && npm run build
+      - run: cd web && npm ci && npx playwright install --with-deps chromium firefox
+      # The tests run on the folder that is kept below; a release publishes it as it is.
+      - name: site (build + tests in both browsers)
+        working-directory: web
+        run: |
+          export WHEEL="$(ls ../dist/*.whl)"
+          node site/build.js site/out "$WHEEL"
+          SITE_DIR=site/out npm run test:site
+      - uses: actions/upload-artifact@v6
+        with:
+          name: site
+          path: web/site/out
+          if-no-files-found: error

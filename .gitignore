@@ -20,3 +20,4 @@ __pycache__/
 node_modules/
 /neurostats/_pages/
 /viewer/tests/fixtures/
+/web/site/out/

@@ -1,5 +1,6 @@
 // The page in a headless browser, against the fixtures of make_fixtures.py.
-// The expected values are read from the NIfTI files here, without NiiVue.
+// The expected values are read from the NIfTI files here, without NiiVue. The
+// server sends the headers of the public site, so its policy holds here too.
 
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
@@ -8,6 +9,7 @@ import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { chromium } from 'playwright'
+import { headers } from '../../web/site/headers.js'
 import { mmAt } from '../maps.js'
 
 const at = p => fileURLToPath(new URL(p, import.meta.url))
@@ -20,7 +22,7 @@ before(async () => {
     const path = new URL(req.url, 'http://x').pathname
     const file = path.startsWith('/fixtures/') ? at('.' + path) : at('../../neurostats/_pages/viewer' + (path === '/' ? '/index.html' : path))
     if (!existsSync(file)) return res.writeHead(404).end()
-    res.writeHead(200, { 'Content-Type': TYPES[file.split('.').pop()] ?? 'application/octet-stream' }).end(readFileSync(file))
+    res.writeHead(200, { 'Content-Type': TYPES[file.split('.').pop()] ?? 'application/octet-stream', ...headers(base) }).end(readFileSync(file))
   })
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   base = `http://127.0.0.1:${server.address().port}/`
@@ -41,7 +43,7 @@ async function open(t, name) {
   t.after(() => page.close())
   page.on('console', m => m.type() === 'error' && errors.push(m.text()))
   page.on('pageerror', e => errors.push(e.message))
-  await page.goto(`${base}?data=fixtures/${name}/`)
+  await page.goto(`${base}?data=fixtures/${name}/view.json`)
   await page.waitForFunction(() => window.viewer.ready || document.getElementById('message').textContent.startsWith('The viewer'))
   assert.deepEqual(errors, [])
   return page
@@ -127,10 +129,52 @@ test('save picture and download maps', async t => {
   assert.deepEqual(names.sort(), ['fdr_q.nii.gz', 'stat.nii.gz'])
 })
 
+test('maps at blob: addresses: the voxels of the folder, and downloads named by the file', async t => {
+  const page = await open(t, 'tfce')
+  await page.evaluate(async () => {
+    const folder = 'fixtures/tfce/', view = await (await fetch(`${folder}view.json`)).json()
+    for (const m of [view.background, ...view.maps]) m.address = URL.createObjectURL(await (await fetch(folder + m.file)).blob())
+    const data = URL.createObjectURL(new Blob([JSON.stringify(view)]))
+    document.body.append(Object.assign(document.createElement('iframe'), { name: 'shown', src: `./?data=${encodeURIComponent(data)}` }))
+  })
+  const frame = await (await page.waitForSelector('iframe[name=shown]')).contentFrame()
+  await frame.waitForFunction(() => window.viewer?.ready)
+  assert.deepEqual(await passing(frame), await passing(page))
+  assert.equal(await text(frame, 'place'), await text(page, 'place'))
+  // The name chooses the reader, as a blob: address has no extension.
+  assert.equal(await frame.evaluate(() => window.viewer.nv.volumes[0].name), 'background.nii.gz')
+  const background = page => page.evaluate(() => Array.from(window.viewer.nv.volumes[0].img))
+  assert.deepEqual(await background(frame), await background(page))
+  const names = []
+  page.on('download', d => names.push(d.suggestedFilename()))
+  await frame.evaluate(() => document.getElementById('download').click())
+  await page.waitForTimeout(500)
+  assert.deepEqual(names.sort(), ['fdr_q.nii.gz', 'fwe_p_fwe.nii.gz', 'stat.nii.gz', 'tfce_p_fwe.nii.gz'])
+})
+
+test('a map at an address that is not of this site is refused', async t => {
+  const page = await browser.newPage(), view = JSON.parse(readFileSync(at('fixtures/fdr/view.json')))
+  t.after(() => page.close())
+  for (const change of [{ address: 'javascript:alert(1)' }, { file: 'javascript:alert(1)' }, { address: 'data:,x' }, { address: 'http://127.0.0.1:1/x.nii.gz' }]) {
+    await page.route(url => url.pathname.endsWith('/view.json'), r => r.fulfill({ json: { ...view, maps: [view.maps[0], { ...view.maps[1], ...change }] } }))
+    await page.goto(`${base}?data=fixtures/fdr/view.json`)
+    await page.waitForFunction(() => document.getElementById('message').textContent.includes('is not an address of this site'))
+  }
+})
+
+test('Enter in a field does not send the form', async t => {
+  const page = await open(t, 'fdr')
+  await page.evaluate(() => { window.same = true })
+  await page.fill('#level', '0.01')
+  await page.press('#level', 'Enter')
+  await page.waitForTimeout(200)
+  assert.deepEqual([await page.evaluate(() => window.same), await page.inputValue('#level')], [true, '0.01'])
+})
+
 test('without WebGL2 the page says so', async t => {
   const page = await browser.newPage()
   t.after(() => page.close())
   await page.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => null })
-  await page.goto(`${base}?data=fixtures/fdr/`)
+  await page.goto(`${base}?data=fixtures/fdr/view.json`)
   await page.waitForFunction(() => document.getElementById('message').textContent.startsWith('This viewer needs WebGL2'))
 })

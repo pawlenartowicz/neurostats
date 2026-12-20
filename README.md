@@ -9,6 +9,7 @@
 - Methods called with the same seed, draw count and subjects use the same shuffles, so `min_p_value` combines their results exactly.
 - Results are the same, bit for bit, for every number of threads, and a result can be extended with more permutations.
 - `res.view()` shows the maps in the browser. `ns.app()` runs the whole analysis as a page in the browser, also on a server over SSH.
+- The [web app](https://pawlenartowicz.pl/neurostats/) is the same page with nothing to install. The data stay on your computer.
 
 ## Install
 
@@ -36,10 +37,12 @@ The same steps without code:
 ns.app()
 ```
 
+Or without installing anything: https://pawlenartowicz.pl/neurostats/
+
 ## Documentation
 
 - [API guide](https://github.com/pawlenartowicz/neurostats/blob/main/Documentation/python/api.md) — `Volume`, `Behavior`, `Fit`, `Results`, every method, parameter, default and field.
-- [The app](https://github.com/pawlenartowicz/neurostats/blob/main/Documentation/python/app.md) — `ns.app()`, the same steps as a page in the browser, also on a server over SSH.
+- [The app](https://github.com/pawlenartowicz/neurostats/blob/main/Documentation/python/app.md) — `ns.app()`, the same steps as a page in the browser, also on a server over SSH, and the web app with its limits.
 - [neurostats and nilearn](https://github.com/pawlenartowicz/neurostats/blob/main/Documentation/python/nilearn_io.md) — maskers and images in, images out, and what matches nilearn.
 
 ## License

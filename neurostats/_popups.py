@@ -1,10 +1,8 @@
-"""What the popups of the app ask the server: the code of a part from its
-settings and back, the images a pattern finds, the columns of a table, and the
-folders of this computer."""
+"""What the popups of the app ask the server: the images a pattern finds, the
+columns of a table, and the folders of this computer."""
 
 from __future__ import annotations
 
-import ast
 import functools
 import os
 import re
@@ -12,73 +10,6 @@ import re
 import numpy as np
 
 from . import files
-
-# The methods that run their own inference: no correction to pick.
-_TESTS = ("bca", "mean_test")
-
-
-def code_for(part: int, s: dict) -> str:
-    """The code of part 1 (brain data), 2 (behaviour) or 4 (analysis) from the
-    settings of its popup."""
-    if part == 1:
-        keep = ("mask", s["mask"]) if s.get("mask") else ("mean_above", s["mean_above"])
-        return "brain = ns.files.volume" + _args([s["root"], s["pattern"]], [keep])
-    if part == 2:
-        confounds = [("confounds", s["confounds"])] if s["confounds"] else []
-        return "behavior = ns.files.behavior" + _args(
-            [s["path"]], [("id", s["id"]), ("score", s["score"]), *confounds])
-    # Code without one of these uses the default of the call.
-    options = [(k, s[k]) for k in ("radius_mm", "n_perm", "seed") if k in s]
-    if s["method"] in _TESTS:
-        return f"res = brain.{s['method']}" + _args([], options, first="behavior")
-    if s["method"] != "glm":
-        raise ValueError(f"unknown method {s['method']!r}")
-    mean = ", mean_as_confound=True" if s.get("mean_as_confound") else ""
-    fit = f"res = brain.{s['method']}(behavior{mean})"
-    if s["correction"] == "fdr":
-        return fit + ".fdr()"
-    if s["correction"] not in ("tfce", "fwe"):
-        raise ValueError(f"unknown correction {s['correction']!r}")
-    return f"{fit}.{s['correction']}" + _args([], options)
-
-
-def _args(values: list, named: list, first: str | None = None) -> str:
-    """The arguments of a call, one per line. ``repr`` quotes every value, so
-    any path or column name gives valid code."""
-    lines = [*([first] if first else []), *map(repr, values), *(f"{k}={v!r}" for k, v in named)]
-    return "(\n" + "".join(f"    {line},\n" for line in lines) + ")"
-
-
-def parse(part: int, code: str) -> dict:
-    """The settings that make :func:`code_for` write ``code``; ``{}`` for no
-    code and ``{"custom": True}`` for any other code."""
-    if not code.strip():
-        return {}
-    try:
-        s = _settings(part, ast.parse(code))
-        # Writing the settings out again decides: an argument the popup does
-        # not know would be lost when it writes the part.
-        if ast.dump(ast.parse(code_for(part, s))) == ast.dump(ast.parse(code)):
-            return s
-    except (SyntaxError, ValueError, KeyError, IndexError, AttributeError, TypeError):
-        pass
-    return {"custom": True}
-
-
-def _settings(part: int, tree: ast.Module) -> dict:
-    call = tree.body[0].value
-    named = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
-    if part in (1, 2):
-        values = [ast.literal_eval(a) for a in call.args]
-        if not isinstance(named.get("confounds", []), (list, tuple)):
-            raise ValueError("one name as confounds is not what the popup writes")
-        return {**dict(zip(("root", "pattern") if part == 1 else ("path",), values)),
-                **({"confounds": []} if part == 2 else {}), **named}
-    if call.func.attr in _TESTS:
-        return {"method": call.func.attr, **named}
-    fit = call.func.value
-    return {"method": fit.func.attr, "correction": call.func.attr,
-            **{k.arg: ast.literal_eval(k.value) for k in fit.keywords}, **named}
 
 
 def _guess(paths: list[str]) -> tuple[str, list[str]]:

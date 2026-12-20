@@ -18,8 +18,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import _assets, _popups
+from ._api import Api, Refused, refusal
 from ._connect import Connection
-from ._runner import Busy, Runner, write_private
+from ._runner import ChildRunner, write_private
 
 # How long an app started by "Connect to server" stays without a page.
 _IDLE_SECONDS = 3600
@@ -120,17 +121,16 @@ def _forget_session(token: str) -> None:
             session_file().unlink()
 
 
-class _State:
-    """What the requests share."""
+class _State(Api):
+    """What the requests share, and the routes that only a server has."""
 
     def __init__(self, roots: dict, folder: Path, keep: Path | None):
-        self.roots, self.folder, self.keep = roots, folder, keep
+        super().__init__(ChildRunner(folder, keep, advice="The usual cause is too little memory."))
+        self.roots, self.keep = roots, keep
         self.token = secrets.token_urlsafe(24)
         self.url = None
         self.server = None
-        self.runner = Runner(folder, keep)
         self.remote = Connection(folder)
-        self.images = _popups.Images()
         # Time of the last request with the token, and of the end of the last run.
         self.contact = time.monotonic()
 
@@ -151,47 +151,36 @@ class _State:
                 self.server.shutdown()
                 return
 
-    # --- the API: one method per route, `do` is the body of the request
-
-    def get_state(self, do):
-        from . import __version__
-
-        # The folder the app was opened in: the script runs there, so its paths are relative to it.
-        return {**self.runner.state(), "version": __version__, "cwd": os.getcwd()}
+    # --- the routes
 
     def post_run(self, do):
         try:
-            return self.runner.run(do["part"], do["code"], do["imports"])
+            return super().post_run(do)
         finally:
             self.contact = time.monotonic()
 
     def post_stop(self, do):
         self.runner.stop()
 
-    def post_clear(self, do):
-        return self.runner.clear(do["part"])
-
-    def post_parse(self, do):
-        return _popups.parse(do["part"], do["code"])
-
-    def post_code(self, do):
-        return {"code": _popups.code_for(do["part"], do["settings"])}
-
-    def post_find(self, do):
-        return self.images.find(do["root"], do["pattern"], bool(do.get("again")))
-
-    def post_table(self, do):
-        return self.images.table(do["path"], do.get("root"), do.get("pattern"))
-
     def post_list(self, do):
         return _popups.listing(do.get("path"))
 
     def get_script(self, do):
         self._only(self.keep is not None)
+        path = self.keep / "script.json"
         try:
-            return json.loads((self.keep / "script.json").read_text(encoding="utf-8"))
+            script = json.loads(path.read_text(encoding="utf-8"))
+            codes, imports = script["codes"], script["imports"]
+            if (isinstance(codes, list) and len(codes) <= len(self.runner.parts) and isinstance(imports, list)
+                    and all(isinstance(x, str) for x in codes + imports)):
+                return script
         except FileNotFoundError:
             return {}
+        except (ValueError, TypeError, KeyError, RecursionError):
+            pass
+        # Put aside, so that the page can save a new script and does not lose this one.
+        os.replace(path, path.with_name("script.broken.json"))
+        return {}
 
     def put_script(self, do):
         self._only(self.keep is not None)
@@ -231,7 +220,7 @@ class _State:
     def post_askpass(self, do):
         answer = self.remote.ask(do["prompt"])
         if answer is None:
-            raise _Refused(403, "cancelled")
+            raise Refused(403, "cancelled")
         return {"answer": answer}
 
     def post_answer(self, do):
@@ -239,31 +228,21 @@ class _State:
 
     def _only(self, here: bool) -> None:
         if not here:
-            raise _Refused(404, "not in this app")
-
-
-class _Refused(Exception):
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
+            raise Refused(404, "not in this app")
 
 
 class _Handler(_assets.Handler):
     app: _State
 
     def roots(self):
-        parts = self.path.split("/")
-        data = {}
-        if len(parts) > 3 and parts[1] == "data" and parts[2].isalnum():
-            data = {f"/data/{parts[2]}/": self.app.folder / f"view-{parts[2]}"}
-        return {**self.app.roots, **data}
+        return self.app.roots
 
     def do_GET(self):
         if self.refused() or self.redeem():
             return
         url = urlsplit(self.path)
         if url.path.startswith("/api/"):
-            self.api("get", url.path)
+            self.api("GET", url.path)
         elif url.path == "/disconnect":
             self.disconnect(parse_qs(url.query).get("key", [""])[0])
         else:
@@ -271,11 +250,11 @@ class _Handler(_assets.Handler):
 
     def do_POST(self):
         if not self.refused():
-            self.api("post", urlsplit(self.path).path)
+            self.api("POST", urlsplit(self.path).path)
 
     def do_PUT(self):
         if not self.refused():
-            self.api("put", urlsplit(self.path).path)
+            self.api("PUT", urlsplit(self.path).path)
 
     def disconnect(self, key: str) -> None:
         """The way back from the page of a server, which does not know the
@@ -293,31 +272,24 @@ class _Handler(_assets.Handler):
         if not secrets.compare_digest(token, self.app.token.encode()):
             return self.send_error(403)
         self.app.contact = time.monotonic()
-        if path == "/api/results.zip":
-            return self.results()
-        route = getattr(self.app, f"{method}_{path.removeprefix('/api/')}", None)
+        status, kind = 200, "application/json"
         try:
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            if route is None:
-                raise _Refused(404, "no such route")
-            status, data = 200, json.dumps(route(json.loads(body or b"{}")) or {})
-        except _Refused as exc:
-            status, data = exc.status, json.dumps({"error": str(exc)})
-        except Busy as exc:
-            status, data = 409, json.dumps({"error": str(exc)})
+            answer = self.app.handle(method, path.removeprefix("/api/"), json.loads(body or b"{}"))
+            if isinstance(answer, Path):
+                kind = self.guess_type(answer)
+                try:
+                    data = answer.read_bytes()
+                except FileNotFoundError:
+                    # A new view deletes the files of the last one.
+                    raise Refused(404, "not a file of the view") from None
+            else:
+                data = json.dumps(answer).encode()
         except Exception as exc:
             # Without an answer the page would take the connection for lost.
-            status, data = 400, json.dumps({"error": f"{type(exc).__name__}: {exc}"})
-        self.answer(status, "application/json", data.encode())
-
-    def results(self) -> None:
-        try:
-            data = self.app.runner.export().read_bytes()
-        except Busy as exc:
-            return self.answer(409, "application/json", json.dumps({"error": str(exc)}).encode())
-        except RuntimeError as exc:
-            return self.answer(400, "application/json", json.dumps({"error": str(exc)}).encode())
-        self.answer(200, "application/zip", data)
+            status, message = refusal(exc)
+            kind, data = "application/json", json.dumps({"error": message}).encode()
+        self.answer(status, kind, data)
 
     def answer(self, status: int, kind: str, data: bytes) -> None:
         # The page may have gone during a long run; the run counts all the same.

@@ -67,7 +67,7 @@ def test_files_hold_the_node_maps(results, name, tmp_path):
         assert a.dtype == np.float32 and np.array_equal(img.affine, AFFINE)
         assert np.array_equal(a[MASK], want["data"].astype(np.float32))
         assert (a[~MASK] == (0 if m["kind"] == "stat" else 1)).all()
-    a = np.asarray(nib.load(tmp_path / saved["background"]).dataobj)
+    a = np.asarray(nib.load(tmp_path / saved["background"]["file"]).dataobj)
     assert np.array_equal(a[MASK], vol.background_map.astype(np.float32)) and not a[~MASK].any()
 
 
@@ -120,9 +120,11 @@ def opened(results, tmp_path, monkeypatch):
 
 
 def test_view_serves_the_viewer_and_the_result(opened):
-    base, data = opened.split("?data=")
+    base, address = opened.split("?data=")
+    data = address.removesuffix("view.json")
+    assert data.endswith("/") and data != address
     assert get(opened) == (200, b"the viewer")
-    status, body = get(base + data + "view.json")
+    status, body = get(base + address)
     assert status == 200 and json.loads(body)["default"]["mask_by"] == "p FWE"
     assert get(base + "data/view.json")[0] == 404
     assert get(base + "../secret.txt")[0] == get(base + data + "../../secret.txt")[0] == 404

@@ -88,7 +88,7 @@ def write(res, folder, background=None, target=None) -> None:
         if background.shape != (n_nodes,):
             raise ValueError(f"background must have one value per node ({n_nodes},), got {background.shape}")
         save("background.nii.gz", background, 0.0)
-        view["background"] = "background.nii.gz"
+        view["background"] = {"file": "background.nii.gz"}
     for m in view["maps"]:
         save(m["file"], m.pop("data"), 0.0 if m["kind"] == "stat" else 1.0)
     (folder / "view.json").write_text(json.dumps(view), encoding="utf-8")
@@ -117,7 +117,7 @@ def open_view(res, background=None, target=None) -> None:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_port}/?data={data}/"
+    url = f"http://127.0.0.1:{server.server_port}/?data={data}/view.json"
     print(url, flush=True)
     _assets.open_page(url, Handler)
     if _interactive():

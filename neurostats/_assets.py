@@ -53,9 +53,9 @@ class Handler(SimpleHTTPRequestHandler):
     then read the answers. Any port is accepted, because a port forwarded over
     SSH arrives with the port of the other side."""
 
-    # Python reads the types of the system, where .js may be missing or wrong.
+    # Python reads the types of the system, where .js or .json may be missing or wrong.
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript",
-                      ".css": "text/css", ".woff2": "font/woff2"}
+                      ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2"}
 
     # The code of ``open_page``: {code: (url, deadline)}.
     once: dict = {}

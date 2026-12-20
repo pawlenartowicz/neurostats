@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/app.test.js tests/code.test.js",
+    "test:site": "SITE=1 node --test --test-concurrency=1 tests/app.test.js tests/site.test.js site/build.test.js"
   },
   "devDependencies": {
     "playwright": "1.66.0"

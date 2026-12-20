@@ -305,7 +305,7 @@ pub struct PermOpts<'a> {
     pub n_perm: u64,                     // draw budget, identity included; 1..=u32::MAX
     pub batch: usize,                    // draws per pass over the store; >= 1
     pub extend: Option<&'a NullState>,   // a null to continue
-    pub cancel: Option<&'a AtomicBool>,  // set it from another thread to stop the run
+    pub cancel: Option<&'a (dyn Fn() -> bool + Sync)>, // returns true to stop the run
     pub progress: Option<&'a AtomicUsize>, // the run adds its finished draws here
     pub mean_last: bool,                 // the store's last basis vector is the row mean
 }
@@ -321,7 +321,7 @@ The row mean as a nuisance term: build the store on `with_row_mean(basis, row_me
 
 `run_range(problem, draws, ws) -> Result<NullPartial, NeuroError>` runs the draws `draws` (a `Range<u64>` within `problem.draws()`) and returns their `NullPartial`: per draw the maximum over nodes of the tested t quantity and, with TFCE, of the tested TFCE quantity, and with TFCE per node a count of draws whose tested TFCE quantity reached the observed one (`≥`), and the number of failed draws. A failed draw (a NaN map) has `max_t` NaN (the maximum is a fold that returns NaN once a node is NaN); with TFCE it skips TFCE, its `max_tfce` is NaN and every node's count goes up by one. `NullPartial::merge` (the `Mergeable` impl) appends the other partial's maxima after its own and adds the counts and failed draws, so merging the partials of consecutive draw ranges in order gives the maxima in draw order. `NullPartial::empty(n_nodes, tfce)` is the identity to merge into. `finalize(problem, null) -> Result<Inference, NeuroError>` turns the merged null into the p-maps; it errors with `NeuroError::InvalidParams` if `null` does not hold exactly the problem's draws.
 
-Stopping a run: `run_range` and `run_threads` read the flag of `PermOpts::cancel` before each batch of draws and return `NeuroError::Cancelled` once it is set, with no partial result. A run that is not stopped gives the same bits with and without the flag.
+Stopping a run: `run_range` and `run_threads` call `PermOpts::cancel` before each batch of draws, `PermProblem::bca_patterns` before each tile of 256 nodes (it goes over the nodes twice) and `PermProblem::bca_searchlight` before each centre. At the first `true` they return `NeuroError::Cancelled`, with no partial result. `run_threads` calls it from its threads. To stop from another thread, read a flag: `let stop = || flag.load(Ordering::Relaxed);` and `opts.cancel = Some(&stop);`. A run that is not stopped gives the same bits with and without `cancel`.
 
 Progress: `run_range` adds the number of draws of each batch to `PermOpts::progress` once the batch is done, so another thread can read how far the run is. Several runs may share one counter. The counter changes no result.
 

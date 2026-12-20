@@ -73,7 +73,7 @@
 
 use alloc::vec::Vec;
 use core::ops::Range;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use commonstats::accum::Mergeable;
 use commonstats::dist::ContinuousCdf;
@@ -96,7 +96,7 @@ const DEFAULT_BATCH: usize = 8;
 
 /// Settings of a permutation run. Every convention is stated by the caller:
 /// there is no default tail, weighting, seed, or choice of running TFCE.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PermOpts<'a> {
     /// TFCE settings, applied to the statistic map of every draw; `None` skips
     /// the TFCE stage, so the run gives the voxel FWE and FDR maps only.
@@ -119,14 +119,17 @@ pub struct PermOpts<'a> {
     /// is then the new total: only the draws from the stored count up to
     /// `n_perm` are run. The rules are on [`NullState`].
     pub extend: Option<&'a NullState>,
-    /// A flag another thread sets to stop the run; `None` for a run that
-    /// cannot be stopped. It is read before each batch of draws, and once it
-    /// is set the run returns [`NeuroError::Cancelled`]. It never changes the
-    /// result of a run that is not stopped.
-    pub cancel: Option<&'a AtomicBool>,
+    /// Says whether to stop (`true`); `None` for a run that cannot be
+    /// stopped. It is called before each batch of draws, on the thread that
+    /// runs the batch, and during the set-up of [`PermProblem::bca_patterns`]
+    /// (before each tile of 256 nodes, twice over the nodes) and
+    /// [`PermProblem::bca_searchlight`] (before each centre). At the first
+    /// `true` the call returns [`NeuroError::Cancelled`]. It never changes
+    /// the result of a run that is not stopped.
+    pub cancel: Option<&'a (dyn Fn() -> bool + Sync)>,
     /// A counter the run adds its finished draws to, after each batch, for a
-    /// progress display on another thread; `None` for no count. Several runs
-    /// may share one counter. It never changes a result.
+    /// progress display; `None` for no count. Several runs may share one
+    /// counter. It never changes a result.
     pub progress: Option<&'a AtomicUsize>,
     /// The store's last basis vector is the row mean, appended by
     /// [`with_row_mean`](crate::store::with_row_mean): the row mean is one
@@ -155,6 +158,14 @@ impl PermOpts<'_> {
             mean_last: false,
         }
     }
+}
+
+/// [`NeuroError::Cancelled`] when `cancel` ([`PermOpts::cancel`]) says stop.
+pub(crate) fn check_cancel(cancel: Option<&(dyn Fn() -> bool + Sync)>) -> Result<(), NeuroError> {
+    if cancel.is_some_and(|stop| stop()) {
+        return Err(NeuroError::Cancelled);
+    }
+    Ok(())
 }
 
 /// Maps a CommonStats error to [`NeuroError`]: `MismatchedLengths` keeps its
@@ -288,7 +299,7 @@ struct Weight {
 /// any), and the observed statistic and TFCE maps (draw 0, computed once at
 /// construction; the TFCE map is empty without TFCE), and for the BCA
 /// searchlight the observed per-voxel `local_z`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PermProblem<'a> {
     domain: &'a Domain,
     store: &'a Store,
@@ -300,7 +311,7 @@ pub struct PermProblem<'a> {
     blocks: Blocks,
     draws: Range<u64>,
     prior: Option<&'a NullState>,
-    cancel: Option<&'a AtomicBool>,
+    cancel: Option<&'a (dyn Fn() -> bool + Sync)>,
     progress: Option<&'a AtomicUsize>,
     stat_obs: Vec<f64>,
     tfce_obs: Vec<f64>,
@@ -628,7 +639,8 @@ impl<'a> PermProblem<'a> {
     /// long, or `store.n_nodes() != domain.n_nodes()`;
     /// [`NeuroError::NonFiniteStat`] if `row_mean`, `data_scale` or `tested`
     /// holds a NaN or ±∞; [`NeuroError::TooFewSubjects`] if `n < q + 3`;
-    /// [`NeuroError::DegenerateDesign`] if `tested` is in the span of `Q`.
+    /// [`NeuroError::DegenerateDesign`] if `tested` is in the span of `Q`;
+    /// [`NeuroError::Cancelled`] when `opts.cancel` says stop.
     pub fn bca_patterns(
         domain: &'a Domain,
         store: &'a Store,
@@ -666,7 +678,7 @@ impl<'a> PermProblem<'a> {
             return Err(NeuroError::DegenerateDesign);
         }
         let (g, projected) = row_mean_direction(store.basis(), row_mean, data_scale);
-        let (u, h, inv_den) = patterns_setup(store, &g, lam)?;
+        let (u, h, inv_den) = patterns_setup(store, &g, lam, opts.cancel)?;
         let blocks = Blocks::Patterns {
             e,
             u,
@@ -739,7 +751,8 @@ impl<'a> PermProblem<'a> {
     /// `n` long; [`NeuroError::NonFiniteStat`] if `row_mean`, `data_scale` or
     /// `tested` holds a NaN or ±∞; [`NeuroError::TooFewSubjects`] if
     /// `n < q + 3`; [`NeuroError::DegenerateDesign`] if `tested` is in the
-    /// span of `Q` and `g`.
+    /// span of `Q` and `g`; [`NeuroError::Cancelled`] when `opts.cancel` says
+    /// stop.
     pub fn bca_searchlight(
         layout: &'a Layout,
         store: &'a Store,
@@ -787,7 +800,7 @@ impl<'a> PermProblem<'a> {
         if libm::sqrt(off) <= SPAN_TOL {
             return Err(NeuroError::DegenerateDesign);
         }
-        let (u, inv_s) = searchlight_setup(layout, store, &g, n_comp)?;
+        let (u, inv_s) = searchlight_setup(layout, store, &g, n_comp, opts.cancel)?;
         let blocks = Blocks::Searchlight {
             e,
             g,
@@ -1503,8 +1516,8 @@ fn tested_tfce(tfce: f64, tail: Tail) -> f64 {
 /// across threads as it likes.
 ///
 /// # Errors
-/// [`NeuroError::Cancelled`] when [`PermOpts::cancel`] is set before a batch
-/// starts; the draws already run are dropped.
+/// [`NeuroError::Cancelled`] when [`PermOpts::cancel`] says stop before a
+/// batch; the draws already run are dropped.
 pub fn run_range(
     problem: &PermProblem<'_>,
     draws: Range<u64>,
@@ -1525,9 +1538,7 @@ pub fn run_range(
     }
     let mut start = draws.start;
     while start < draws.end {
-        if problem.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err(NeuroError::Cancelled);
-        }
+        check_cancel(problem.cancel)?;
         let end = draws.end.min(start + problem.batch as u64);
         fill_stats(problem, start..end, ws);
         for j in 0..(end - start) as usize {
@@ -2006,7 +2017,7 @@ fn ols_store(
 /// [`PermProblem::ols`]: [`NeuroError::TooFewSubjects`],
 /// [`NeuroError::MismatchedLengths`], [`NeuroError::NonFiniteStat`],
 /// [`NeuroError::DegenerateDesign`], [`NeuroError::InvalidParams`]; and
-/// [`NeuroError::Cancelled`] when `opts.cancel` was set.
+/// [`NeuroError::Cancelled`] when `opts.cancel` says stop.
 ///
 /// ```
 /// use neurostats::{Conn, Domain, PermOpts, Tail, TfceParams, Weighting, tfce_ols};
@@ -2079,8 +2090,8 @@ fn chunk_ranges(draws: Range<u64>, batch: usize, threads: usize) -> Vec<Range<u6
 /// not fight over one setting.
 ///
 /// # Errors
-/// [`NeuroError::Cancelled`] as for [`run_range`]; the first thread to see
-/// the flag stops the others.
+/// [`NeuroError::Cancelled`] as for [`run_range`]; the first thread
+/// told to stop stops the others.
 ///
 /// Checked on every permutation fixture and thread count by
 /// `tests/perm_oracle.rs::g12_threaded_driver_matches_serial_bitwise`.

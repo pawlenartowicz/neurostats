@@ -65,8 +65,8 @@ pub enum NeuroError {
         /// The `n_comp` passed.
         got: usize,
     },
-    /// The flag in `PermOpts::cancel` was set before the draws ended; there is
-    /// no partial result.
+    /// `PermOpts::cancel` said stop before the draws ended; there is no partial
+    /// result.
     Cancelled,
 }
 

@@ -166,9 +166,10 @@ def test_default_seed_is_2809():
 def test_every_n_jobs_gives_the_same_bits():
     dom, y, x, conf = make()
     vol = ns.Volume(y, dom)
-    one = run_glm(vol, x, conf, seed=7, n_perm=150, n_jobs=1)
+    # Not a multiple of the batch of 8 draws.
+    one = run_glm(vol, x, conf, seed=7, n_perm=101, n_jobs=1)
     for n_jobs in (2, 3, 7, -1):
-        assert_same(one, run_glm(vol, x, conf, seed=7, n_perm=150, n_jobs=n_jobs))
+        assert_same(one, run_glm(vol, x, conf, seed=7, n_perm=101, n_jobs=n_jobs))
 
 
 # --- extend ----------------------------------------------------------------

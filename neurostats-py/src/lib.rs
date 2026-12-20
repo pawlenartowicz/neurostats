@@ -10,9 +10,10 @@
 //! The sweeps run with the GIL released. Errors map `NeuroError` and
 //! `StatError` to `ValueError` with the Rust message.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use neurostats::{
     Conn, Engine, Inference, Kernel, NeuroError, NullState, PermOpts, PermProblem, Store, Tail,
@@ -31,22 +32,30 @@ fn err(e: NeuroError) -> PyErr {
     }
 }
 
-/// What `stoppable` hands `run`: the flag that stops it, and the progress
-/// counts. `run` sets `total` to the draws it will run once its problems are
-/// built, and its problems add to `done` (`PermOpts::progress`).
-struct Run {
-    cancel: AtomicBool,
+/// How often a run looks for a signal and reports its progress, at most.
+const POLL: Duration = Duration::from_millis(50);
+
+/// What `stoppable` hands `run`: the thread count of the draws, the function
+/// that stops them (`Run::cancel`), and the progress counts. `run` sets
+/// `total` to the draws it will run once its problems are built, and its
+/// problems add to `done` (`PermOpts::progress`).
+struct Run<'t> {
+    threads: usize,
     done: AtomicUsize,
     total: AtomicUsize,
+    tick: Option<&'t Py<PyAny>>,
+    /// When `cancel` last polled, with one thread; one clock for all problems
+    /// of the run, which may each be shorter than `POLL`.
+    polled: Mutex<Instant>,
+    /// The `done` last given to `tick`; `usize::MAX` before the first call.
+    shown: AtomicUsize,
+    /// The first error of a signal handler or of `tick`.
+    raised: Mutex<Option<PyErr>>,
+    /// Set once `raised` holds an error: the run must stop.
+    stop: AtomicBool,
 }
 
-impl Run {
-    /// Sets `PermOpts::cancel` and `PermOpts::progress` of one problem of the run.
-    fn wire<'a>(&'a self, opts: &mut PermOpts<'a>) {
-        opts.cancel = Some(&self.cancel);
-        opts.progress = Some(&self.done);
-    }
-
+impl Run<'_> {
     /// Sets `total` to the draws `problems` will run, once all are built.
     fn start(&self, problems: &[&PermProblem<'_>]) {
         let total = problems
@@ -55,29 +64,85 @@ impl Run {
             .sum::<u64>();
         self.total.store(total as usize, Ordering::Relaxed);
     }
+
+    /// Runs the signal handlers that wait, and `tick` when `done` has changed
+    /// and `total` is set. Sets `stop` once one of them has raised, and then
+    /// does nothing more. Called on the thread that called Python's `ols`,
+    /// `gls` or `bca`, with the GIL released.
+    fn poll(&self) {
+        if self.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let total = self.total.load(Ordering::Relaxed);
+        let now = self.done.load(Ordering::Relaxed);
+        let polled = Python::attach(|py| {
+            py.check_signals()?;
+            match self.tick {
+                Some(tick) if total > 0 && self.shown.swap(now, Ordering::Relaxed) != now => {
+                    tick.call1(py, (now, total)).map(drop)
+                }
+                _ => Ok(()),
+            }
+        });
+        if let Err(e) = polled {
+            *self.raised.lock().unwrap() = Some(e);
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// `PermOpts::cancel` of every problem of the run. With one thread it
+    /// runs on the calling thread and polls, at most every `POLL`.
+    fn cancel(&self) -> bool {
+        if self.threads == 1 {
+            let mut polled = self.polled.lock().unwrap();
+            if polled.elapsed() >= POLL {
+                self.poll();
+                *polled = Instant::now();
+            }
+        }
+        self.stop.load(Ordering::Relaxed)
+    }
 }
 
-/// Runs `run` with the GIL released, on a second thread, so that Ctrl+C (or
+/// Runs `run` with the GIL released, so that Ctrl+C (or
 /// `_thread.interrupt_main`) stops it. Python runs signal handlers only on the
 /// main thread and only while Python code runs there, so the calling thread
-/// stays free to look for a signal every 50 ms; when a handler raises, it sets
-/// the flag `run` is given, waits for `run` to return, and returns the
-/// handler's error in place of the result.
+/// has to look for a signal (`Run::poll`), at most every 50 ms. When a handler
+/// raises, the run stops where it next calls `PermOpts::cancel`, and the
+/// handler's error is returned in place of the result.
 ///
-/// `tick`: `None`, or a Python callable that the same 50 ms wake calls as
+/// `threads`: as in `ols`. With 1, `run` runs on the calling thread and
+/// `Run::cancel` polls. Otherwise `run` runs on a second thread while the
+/// calling thread polls. Emscripten has no threads, so there it is always 1.
+///
+/// `tick`: `None`, or a Python callable that the same poll calls as
 /// `tick(done, total)` when `done` has changed and `total` is set; an error
 /// it raises stops the run as a signal does.
 fn stoppable<T: Send>(
     py: Python<'_>,
     tick: Option<&Py<PyAny>>,
-    run: impl FnOnce(&Run) -> T + Send,
+    threads: usize,
+    run: impl FnOnce(&Run<'_>) -> T + Send,
 ) -> PyResult<T> {
+    let threads = if cfg!(target_os = "emscripten") {
+        1
+    } else {
+        threads
+    };
     let state = Run {
-        cancel: AtomicBool::new(false),
+        threads,
         done: AtomicUsize::new(0),
         total: AtomicUsize::new(0),
+        tick,
+        polled: Mutex::new(Instant::now()),
+        shown: AtomicUsize::new(usize::MAX),
+        raised: Mutex::new(None),
+        stop: AtomicBool::new(false),
     };
-    py.detach(|| {
+    let out = py.detach(|| {
+        if state.threads == 1 {
+            return run(&state);
+        }
         std::thread::scope(|scope| {
             // Nothing is sent: the sender is dropped when `run` ends, which
             // wakes the wait below at once.
@@ -87,35 +152,15 @@ fn stoppable<T: Send>(
                 let _done = done;
                 run(state)
             });
-            let mut raised = None;
-            let mut shown = None;
-            while let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_millis(50))
-            {
-                if raised.is_none() {
-                    let total = state.total.load(Ordering::Relaxed);
-                    let now = state.done.load(Ordering::Relaxed);
-                    raised = Python::attach(|py| {
-                        py.check_signals()?;
-                        match tick {
-                            Some(tick) if total > 0 && shown != Some(now) => {
-                                shown = Some(now);
-                                tick.call1(py, (now, total)).map(drop)
-                            }
-                            _ => Ok(()),
-                        }
-                    })
-                    .err();
-                    if raised.is_some() {
-                        state.cancel.store(true, Ordering::Relaxed);
-                    }
-                }
+            while let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(POLL) {
+                state.poll();
             }
-            let out = worker
+            worker
                 .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            raised.map_or(Ok(out), Err)
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
         })
-    })
+    });
+    state.raised.into_inner().unwrap().map_or(Ok(out), Err)
 }
 
 fn conn_of(conn: u32) -> PyResult<Conn> {
@@ -632,9 +677,9 @@ fn column_err(py: Python<'_>, k: usize, j: usize, e: PyErr) -> PyErr {
 /// column. Every problem is built before any draw runs, so an error in any
 /// column comes first; with `k > 1` its message starts `column j:`.
 ///
-/// The store is built on one thread; the store, the draws and the
-/// TFCE sweeps all run with the GIL released, on a second thread; Ctrl+C
-/// stops the draws (see `stoppable`), here and in `gls` and `bca`.
+/// The store is built on one thread; the store, the draws and the TFCE sweeps
+/// all run with the GIL released; Ctrl+C stops the draws (see `stoppable`),
+/// here and in `gls` and `bca`, and the set-up of `bca`.
 #[pyfunction]
 #[pyo3(signature = (domain, y, rows, tested, confounds, params, tail, seed, n_perm, threads, extend, row_mean=None, tick=None))]
 #[allow(clippy::too_many_arguments)]
@@ -701,14 +746,16 @@ fn ols<'py>(
                 .collect::<PyResult<Vec<_>>>()?,
         ),
     };
-    let r = stoppable(py, tick.as_ref(), |run| {
+    let r = stoppable(py, tick.as_ref(), threads, |run| {
+        let cancel = || run.cancel();
         let store = inp.store(dom, intercept, row_mean).map_err(|e| (None, e))?;
         let mut problems = Vec::with_capacity(k);
         for (j, t) in columns.iter().enumerate() {
             let mut opts = PermOpts::new(p, tail, seed, n_perm);
             opts.mean_last = mean_last;
             opts.extend = states.as_ref().map(|s| &s[j]);
-            run.wire(&mut opts);
+            opts.cancel = Some(&cancel);
+            opts.progress = Some(&run.done);
             problems.push(
                 PermProblem::ols(dom, &store, *t, &opts)
                     .map_err(|e| (Some(j), problem_err(e, &opts)))?,
@@ -719,7 +766,7 @@ fn ols<'py>(
             .iter()
             .enumerate()
             .map(|(j, problem)| {
-                run_threads(problem, problem.draws(), threads)
+                run_threads(problem, problem.draws(), run.threads)
                     .and_then(|null| finalize(problem, &null))
                     .map_err(|e| (Some(j), err(e)))
             })
@@ -800,17 +847,19 @@ fn gls<'py>(
         .map(|s| null_state(s, seed, p, tail, engine))
         .transpose()?;
     let tested = inp.tested.expect("tested is given");
-    let (r, g) = stoppable(py, tick.as_ref(), |run| {
+    let (r, g) = stoppable(py, tick.as_ref(), threads, |run| {
+        let cancel = || run.cancel();
         let mut opts = PermOpts::new(p, tail, seed, n_perm);
         opts.extend = state.as_ref();
-        run.wire(&mut opts);
+        opts.cancel = Some(&cancel);
+        opts.progress = Some(&run.done);
         opts.mean_last = mean_last;
         let store = inp.store(dom, true, row_mean)?;
         let g = gram_in.map_or_else(|| store.gram(), <[f64]>::to_vec);
         let problem = PermProblem::gls(dom, &store, &g, tested, lam, kernel, &opts)
             .map_err(|e| problem_err(e, &opts))?;
         run.start(&[&problem]);
-        run_threads(&problem, problem.draws(), threads)
+        run_threads(&problem, problem.draws(), run.threads)
             .and_then(|null| finalize(&problem, &null))
             .map_err(err)
             .map(|r| (r, g))
@@ -887,28 +936,31 @@ fn bca<'py>(
         None => (None, None),
     };
     let tested = inp.tested.expect("tested is given");
-    let (pat, loc, local_z) = stoppable(py, tick.as_ref(), |run| {
+    let (pat, loc, local_z) = stoppable(py, tick.as_ref(), threads, |run| {
+        let cancel = || run.cancel();
         let store = inp.store(dom, true, None)?;
         let scale = inp.max_column_norm(dom.n_nodes());
         let mut opts = PermOpts::new(None, Tail::TwoSided, seed, n_perm);
         opts.extend = pattern_state.as_ref();
-        run.wire(&mut opts);
+        opts.cancel = Some(&cancel);
+        opts.progress = Some(&run.done);
         let pat = PermProblem::bca_patterns(dom, &store, row_mean, scale, tested, lam, &opts)
             .map_err(|e| {
                 PyValueError::new_err(format!("shared patterns: {}", problem_msg(e, &opts)))
             })?;
         let mut opts = PermOpts::new(p, Tail::Positive, seed, n_perm);
         opts.extend = local_state.as_ref();
-        run.wire(&mut opts);
+        opts.cancel = Some(&cancel);
+        opts.progress = Some(&run.done);
         let loc = PermProblem::bca_searchlight(lay, &store, row_mean, scale, tested, n_comp, &opts)
             .map_err(|e| PyValueError::new_err(format!("local: {}", problem_msg(e, &opts))))?;
         run.start(&[&pat, &loc]);
-        let run = |problem: &PermProblem<'_>| {
-            run_threads(problem, problem.draws(), threads)
+        let draws = |problem: &PermProblem<'_>| {
+            run_threads(problem, problem.draws(), run.threads)
                 .and_then(|null| finalize(problem, &null))
                 .map_err(err)
         };
-        Ok::<_, PyErr>((run(&pat)?, run(&loc)?, loc.local_z().to_vec()))
+        Ok::<_, PyErr>((draws(&pat)?, draws(&loc)?, loc.local_z().to_vec()))
     })??;
     Ok((
         inference_out(py, pat, false),

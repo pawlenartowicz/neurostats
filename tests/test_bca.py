@@ -5,6 +5,9 @@ print, the images, and the cases of failed draws, NaN rows and bad
 arguments. The numbers of the two map tests are checked in
 `tests/bca_oracle.rs`."""
 
+import _thread
+import threading
+import time
 import warnings
 
 import numpy as np
@@ -12,6 +15,7 @@ import pytest
 from test_glm import assert_same
 
 import neurostats as ns
+from neurostats import _neurostats
 from neurostats.results import bca as _bca
 
 nib = pytest.importorskip("nibabel")
@@ -171,6 +175,46 @@ def test_shared_stat_sign_and_df(r):
     want = np.sign(pat.stat) * -scipy.special.ndtri_exp(scipy.stats.t.logsf(np.abs(pat.stat), pat.df))
     np.testing.assert_allclose(r.shared.stat, want, rtol=1e-10, atol=0)
     assert np.isfinite(r.local.stat).all()
+
+
+@pytest.mark.parametrize("n_jobs", [1, 2])
+def test_interrupt_during_the_setup(monkeypatch, n_jobs):
+    rng = np.random.default_rng(0)
+    vol = ns.Volume(rng.standard_normal((80, 16**3)), mask_img(np.ones((16, 16, 16), bool)))
+    beh = ns.Behavior(rng.standard_normal(80))
+    core, ticks, took = _neurostats.bca, [], []
+
+    def timed(*args, tick):
+        start = time.monotonic()
+        try:
+            return core(*args, tick=lambda *a: ticks.append(a))
+        finally:
+            took.append(time.monotonic() - start)
+
+    monkeypatch.setattr(_neurostats, "bca", timed)
+    # One draw: all but the set-up takes no time.
+    vol.bca(beh, n_perm=1, n_jobs=n_jobs, radius_mm=6.0, stride=1)
+    ticks.clear()
+
+    def interrupted(*args, tick):
+        threading.Timer(took[0] / 5, _thread.interrupt_main).start()
+        return timed(*args, tick=tick)
+
+    monkeypatch.setattr(_neurostats, "bca", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        vol.bca(beh, n_perm=1000, n_jobs=n_jobs, radius_mm=6.0, stride=1)
+    assert not ticks
+    assert took[1] < took[0] / 2
+
+
+def test_every_n_jobs_gives_the_same_bits(data):
+    vol, x, conf = data
+    beh = ns.Behavior(x, confounds=conf)
+    one = vol.bca(beh, n_perm=101, n_jobs=1)
+    two = vol.bca(beh, n_perm=101, n_jobs=2)
+    for k in TESTS:
+        assert_same(getattr(one, k)._res, getattr(two, k)._res)
+    np.testing.assert_array_equal(one.local.stat, two.local.stat)
 
 
 def test_extend_equals_one_run(data):

@@ -1,8 +1,9 @@
-"""The process that runs the parts of the app's script, and its handle.
+"""What runs the parts of the app's script, and its handle.
 
-``Runner`` (in the server's process) starts a child Python and talks to it in
-JSON lines. The child keeps one namespace alive between runs, so the brain
-data stay in memory. The script has six parts:
+``_Work`` runs them. It keeps one namespace alive between runs, so the brain
+data stay in memory. ``Runner`` is the handle: ``ChildRunner`` has the work
+done in a child Python and talks to it in JSON lines, ``DirectRunner`` in this
+process. The script has six parts:
 
     0 My code   1 Brain data   2 Behaviour   3 Check data   4 Analysis   5 Visualise
 
@@ -40,6 +41,9 @@ _FILES = [f"<{name}>" for name in NAMES]
 # The object each part makes, and the parts cleared when it runs or is cleared.
 _OBJECT = {1: "brain", 2: "behavior", 4: "res"}
 _CLEARS = {1: (3, 4, 5), 2: (3, 4, 5), 4: (5,)}
+# One array over the limit of the platform is no `MemoryError`: it is a panic
+# in the Rust core and a `ValueError` of numpy.
+_TOO_LARGE = ("PanicException: capacity overflow", "ValueError: array is too big")
 
 
 def _fresh() -> dict:
@@ -53,7 +57,7 @@ def _fresh() -> dict:
             "view": None, "restored": False, "progress": None}
 
 
-# --- in the server's process --------------------------------------------------
+# --- the handle -----------------------------------------------------------------
 
 
 class Busy(RuntimeError):
@@ -61,32 +65,21 @@ class Busy(RuntimeError):
 
 
 class Runner:
-    """The child process and the state of the parts. ``folder``: where the
-    child writes the maps to view and to export. ``keep``: ``None``, or a
-    folder in which the child keeps the last ``res``, and from which a new
-    ``Runner`` brings it back."""
+    """The state of the parts. ``folder``: where the maps to view and to
+    export are written. ``advice``: what to do about too little memory, added
+    to the error of a part that ran out of it. A subclass carries the messages
+    to :meth:`_Work.do` and the replies back."""
 
-    def __init__(self, folder, keep=None):
-        self._setup = {"path": sys.path, "folder": str(folder), "keep": None if keep is None else str(keep)}
+    def __init__(self, folder, advice: str):
+        self.folder, self.advice = Path(folder), advice
         self._busy = threading.Lock()
-        self._closed = False
         self.running: int | None = None
         self.parts = [_fresh() for _ in NAMES]
-        self._start()
-        if keep is not None:
-            self._call({"do": "restore"})
 
-    def _start(self) -> None:
-        # Not multiprocessing: its spawned child imports the main script
-        # again, and a script that ends in `ns.app()` would then start twice.
-        code = ("import json, sys; setup = json.loads(sys.argv[1]); sys.path[:] = setup['path']; "
-                "from neurostats._runner import child; child(setup)")
-        # A group of its own, so that Ctrl+C in the terminal reaches the server only.
-        group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
-                 else {"process_group": 0})
-        self._proc = subprocess.Popen([sys.executable, "-c", code, json.dumps(self._setup)],
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                                      encoding="utf-8", **group)
+    def _exchange(self, message: dict) -> dict:
+        """Has ``message`` done, with ``parts`` kept up to date on the way, and
+        returns the reply that ends it."""
+        raise NotImplementedError
 
     def state(self) -> dict:
         return {"parts": self.parts, "running": self.running}
@@ -105,6 +98,61 @@ class Runner:
         """Writes the maps, the result file and the summary of ``res`` as one
         zip and returns its path."""
         return Path(self._call({"do": "export"}, answer=True))
+
+    def view_folder(self) -> Path | None:
+        """The folder with the maps of the latest ``view()``, if a part still
+        has one."""
+        folders = [self.folder / f"view-{p['view']}" for p in self.parts if p["view"]]
+        # Each view deletes the folders of those before it.
+        return next((f for f in folders if f.is_dir()), None)
+
+    def _call(self, message: dict, part: int | None = None, answer: bool = False):
+        if not self._busy.acquire(blocking=False):
+            raise Busy("a part is running")
+        try:
+            self.running = part
+            reply = self._exchange(message)
+        finally:
+            self.running = None
+            self._busy.release()
+        if reply.get("error"):
+            raise RuntimeError(reply["error"])
+        return reply["answer"] if answer else self.state()
+
+    def _died(self, part: int | None, code_tried: str | None, how: str = "") -> None:
+        """Sets the state after the Python that had the objects has ended.
+        ``part``: the one that ran; ``how``: more about the end, in brackets."""
+        self.parts = [_fresh() for _ in NAMES]
+        if part is not None:
+            self.parts[part]["failed"] = f"Python stopped{how}, and everything in memory is gone. {self.advice}"
+            self.parts[part]["tried"] = code_tried
+
+
+class ChildRunner(Runner):
+    """Runs the parts in a child process. ``keep``: ``None``, or a folder in
+    which the child keeps the last ``res``, and from which a new
+    ``ChildRunner`` brings it back."""
+
+    def __init__(self, folder, keep=None, *, advice: str):
+        super().__init__(folder, advice)
+        self._setup = {"path": sys.path, "folder": str(folder), "keep": None if keep is None else str(keep),
+                       "advice": advice}
+        self._closed = False
+        self._start()
+        if keep is not None:
+            self._call({"do": "restore"})
+
+    def _start(self) -> None:
+        # Not multiprocessing: its spawned child imports the main script
+        # again, and a script that ends in `ns.app()` would then start twice.
+        code = ("import json, sys; setup = json.loads(sys.argv[1]); sys.path[:] = setup['path']; "
+                "from neurostats._runner import child; child(setup)")
+        # A group of its own, so that Ctrl+C in the terminal reaches the server only.
+        group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+                 else {"process_group": 0})
+        self._proc = subprocess.Popen([sys.executable, "-c", code, json.dumps(self._setup)],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                      encoding="utf-8", **group)
 
     def stop(self) -> None:
         """Interrupts the part that runs; nothing happens when none does."""
@@ -126,40 +174,52 @@ class Runner:
             self._proc.stdin.write(json.dumps(message) + "\n")
             self._proc.stdin.flush()
 
-    def _call(self, message: dict, part: int | None = None, answer: bool = False):
-        if not self._busy.acquire(blocking=False):
-            raise Busy("a part is running")
-        try:
-            self.running = part
-            self._send(message)
-            # One line per change of the state; the line that ends the call has `done`.
-            for line in self._proc.stdout:
-                reply = json.loads(line)
-                self.parts = reply["parts"]
-                if reply["done"]:
-                    break
-            else:
-                self._died(part, message.get("code"))
-                reply = {"error": "Python stopped" if part is None else None}
-        finally:
-            self.running = None
-            self._busy.release()
-        if reply.get("error"):
-            raise RuntimeError(reply["error"])
-        return reply["answer"] if answer else self.state()
-
-    def _died(self, part: int | None, code_tried: str | None) -> None:
-        code = self._proc.wait()
-        self.parts = [_fresh() for _ in NAMES]
-        if part is not None:
-            self.parts[part]["failed"] = (f"Python stopped (exit code {code}), and everything in memory is gone. "
-                                          "The usual cause is too little memory.")
-            self.parts[part]["tried"] = code_tried
+    def _exchange(self, message: dict) -> dict:
+        self._send(message)
+        for line in self._proc.stdout:
+            reply = json.loads(line)
+            self.parts = reply["parts"]
+            if reply["done"]:
+                return reply
+        self._died(self.running, message.get("code"), f" (exit code {self._proc.wait()})")
         if not self._closed:
             self._start()
+        return {"error": "Python stopped" if self.running is None else None}
 
 
-# --- in the child -------------------------------------------------------------
+class DirectRunner(Runner):
+    """Runs the parts in this process. ``on_state`` is called with each new
+    :meth:`Runner.state`, also in the middle of a run. ``hint`` and
+    ``stoppable`` are those of :class:`_Work`. ``whole`` is false once an error
+    has left the code that runs the parts: the state can then no longer be
+    trusted."""
+
+    def __init__(self, folder, on_state, *, advice: str, hint=lambda exc: "", stoppable=lambda on: None):
+        super().__init__(folder, advice)
+        self._on_state, self.whole = on_state, True
+        self._work = _Work({"folder": str(folder), "keep": None, "advice": advice}, self._take, hint, stoppable)
+
+    def outdate(self, name: str) -> dict:
+        """To be called when the file or folder ``name`` has been replaced: a
+        part whose code names it is then out of date, and one that failed can
+        run again."""
+        return self._call({"do": "outdate", "name": name})
+
+    def _take(self, reply: dict) -> None:
+        self._reply, self.parts = reply, reply["parts"]
+        # The reply that ends a run comes while `running` is still set.
+        self._on_state({**self.state(), "running": None if reply["done"] else self.running})
+
+    def _exchange(self, message: dict) -> dict:
+        # A flag and not an `except`: with the memory full, handling an error can fail too.
+        self.whole = False
+        self._work.do(message)
+        # A run ends with an `error` only when `_Work.run` itself failed: the errors of a part are in its state.
+        self.whole = message["do"] != "run" or not self._reply.get("error")
+        return self._reply
+
+
+# --- the work -------------------------------------------------------------------
 
 
 def child(setup: dict) -> None:
@@ -176,7 +236,11 @@ def child(setup: dict) -> None:
     # A process started in the background of a shell script ignores Ctrl+C.
     signal.signal(signal.SIGINT, signal.default_int_handler)
 
-    work = _Work(setup, replies)
+    def reply(message):
+        replies.write(json.dumps(message) + "\n")
+        replies.flush()
+
+    work = _Work(setup, reply)
     todo = queue.SimpleQueue()
 
     def listen():
@@ -197,9 +261,15 @@ def child(setup: dict) -> None:
 
 
 class _Work:
-    """The namespace and the state of the parts."""
+    """The namespace and the state of the parts. ``setup`` holds ``folder``,
+    ``keep`` and ``advice`` as the runners take them. ``send`` is called with
+    one reply per change of the state; the one that ends a message has
+    ``done``. ``hint`` is called with the exception of a part that failed and
+    returns what the user can do about it, or ``""``. ``stoppable`` is called
+    with ``True`` before the code of a part runs and with ``False`` after it: a
+    ``KeyboardInterrupt`` may come only in between."""
 
-    def __init__(self, setup: dict, replies):
+    def __init__(self, setup: dict, send, hint=lambda exc: "", stoppable=lambda on: None):
         import neurostats as ns
         from neurostats import _progress, view
         from neurostats.results.bca import BcaResult
@@ -208,7 +278,7 @@ class _Work:
         self.data_check = ns.DataCheck
         self.folder = Path(setup["folder"])
         self.keep = None if setup["keep"] is None else Path(setup["keep"])
-        self.replies = replies
+        self.advice, self.send, self.hint, self.stoppable = setup["advice"], send, hint, stoppable
         self.names = {"__name__": "__main__"}
         self.parts = [_fresh() for _ in NAMES]
         self.running = self.started = False
@@ -217,8 +287,8 @@ class _Work:
         _progress.make = self.progress
 
     def reply(self, done: bool, **more) -> None:
-        self.replies.write(json.dumps({"parts": self.parts, "done": done, **more}) + "\n")
-        self.replies.flush()
+        # Copies: in the same process the receiver would see later changes.
+        self.send({"parts": [dict(p) for p in self.parts], "done": done, **more})
 
     def do(self, message: dict) -> None:
         do, more = message["do"], {}
@@ -227,6 +297,8 @@ class _Work:
                 self.run(message["part"], message["code"], message["imports"])
             elif do == "clear":
                 self.clear(message["part"])
+            elif do == "outdate":
+                self.outdate(message["name"])
             elif do == "export":
                 more["answer"] = self.export()
             elif do == "restore":
@@ -262,11 +334,20 @@ class _Work:
         self.running = True
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), warnings.catch_warnings():
-                self.execute(part, code, imports)
+                try:
+                    self.stoppable(True)
+                    self.execute(part, code, imports)
+                finally:
+                    self.stoppable(False)
         except KeyboardInterrupt:
             error = "Stopped"
         except BaseException as exc:  # sys.exit() in a user's code too
             error = _error(exc)
+            too_large = isinstance(exc, MemoryError) or any(text in error for text in _TOO_LARGE)
+            hint = self.advice if too_large else self.hint(exc)
+            if hint:
+                # On the error's own last line, the one that a step of the page shows.
+                error = f"{error.removesuffix('.')}. {hint}"
         self.settle()
 
         state = self.parts[part]
@@ -361,6 +442,17 @@ class _Work:
     def clear(self, part: int) -> None:
         for p in (part, *_CLEARS.get(part, ())):
             self.reset(p)
+
+    def outdate(self, name: str) -> None:
+        # shortcut: a part whose code does not hold the name, such as one that
+        # calls a loader of My code, stays up to date; track the reads if it matters.
+        forms = name, json.dumps(name, ensure_ascii=False)[1:-1]
+        for k, part in enumerate(self.parts):
+            if part["ran"] is not None and any(form in part["ran"] for form in forms):
+                # The same code would now make something else, so this is no longer the code of any part.
+                part["ran"] = f"# before another {name} was chosen\n{part['ran']}"
+            elif part["ran"] is None and any(form in (part["tried"] or "") for form in forms):
+                self.parts[k] = _fresh()
 
     # --- files
 

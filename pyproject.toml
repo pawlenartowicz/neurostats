@@ -47,5 +47,14 @@ exclude = [
 # The browser pages: built by `npm run build` in viewer/, ignored by git.
 include = ["neurostats/_pages/**/*"]
 
+# The wheel for Pyodide. The web app serves the pages itself, so CI builds it
+# without neurostats/_pages/.
+[tool.cibuildwheel.pyodide]
+build = "cp314-pyodide_wasm32"
+pyodide-version = "314.0.8"
+# The Rust version Pyodide 314 is built with. The `pyodide` job of ci.yml
+# names both versions too, and web/site/pins.json that of Pyodide: change together.
+environment = { RUSTUP_TOOLCHAIN = "1.93.0" }
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
