@@ -172,7 +172,8 @@ jobs:
         run: |
           export WHEEL="$(ls ../dist/*.whl)"
           node site/build.js site/out "$WHEEL"
-          SITE_DIR=site/out npm run test:site
+          # Without a GPU, headless Firefox has WebGL2 only where there is a screen.
+          SITE_DIR=site/out xvfb-run -a npm run test:site
       - uses: actions/upload-artifact@v6
         with:
           name: site

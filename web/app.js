@@ -423,13 +423,12 @@ function draw() {
 // so that it outlives the connection.
 let saving
 function save() {
+  const script = () => ({ codes: P.map(p => p.code), imports: libraries })
+  // At once: an edit that waits is lost when the page is left.
+  if (!home) return localStorage.setItem('neurostats-script', JSON.stringify(script()))
   clearTimeout(saving)
-  saving = setTimeout(() => {
-    const script = { codes: P.map(p => p.code), imports: libraries }
-    // Saved again, with the edits since, when a lost connection is back.
-    if (home) api('PUT', 'script', script).catch(() => losing?.then(save))
-    else localStorage.setItem('neurostats-script', JSON.stringify(script))
-  }, 250)
+  // Saved again, with the edits since, when a lost connection is back.
+  saving = setTimeout(() => api('PUT', 'script', script()).catch(() => losing?.then(save)), 250)
 }
 async function restore() {
   let script = null

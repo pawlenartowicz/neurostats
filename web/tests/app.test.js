@@ -573,12 +573,11 @@ test('the page of a server: nothing is edited or saved before its script is ther
 
 test('two apps at once keep their own scripts', async t => {
   const a = await open(t), b = await open(t), page = a.page
+  // Left right after each edit: it is saved at once.
   await write(page, 0, 'a = 1')
-  await page.waitForTimeout(400)
   await page.goto(b.link)
   assert.equal(await page.inputValue('#t0'), '')
   await write(page, 0, 'b = 1')
-  await page.waitForTimeout(400)
   await page.goto(a.link)
   assert.equal(await page.inputValue('#t0'), 'a = 1')
   await page.goto(b.link)
